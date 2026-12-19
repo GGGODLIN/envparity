@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from codecs import getincrementaldecoder
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic, sleep
 
 
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -85,17 +87,87 @@ def find_executable(name: str) -> str:
     return str(Path(executable).absolute())
 
 
-def run_reader(command, *, text="", cwd=None, env=None) -> bytes:
-    result = subprocess.run(
-        command,
-        input=text.encode("utf-8"),
-        capture_output=True,
-        check=True,
-        timeout=READER_TIMEOUT,
-        cwd=cwd,
-        env={} if env is None else env,
-    )
-    return result.stdout
+class ReaderInterrupted(Exception):
+    pass
+
+
+class ReaderVersionMismatch(ValueError):
+    pass
+
+
+_interrupt_signal = None
+
+
+def note_interrupt(signum, _frame):
+    # Defer unwinding so a signal cannot interrupt Popen or group cleanup.
+    global _interrupt_signal
+    if _interrupt_signal is None:
+        _interrupt_signal = signum
+
+
+def check_interrupted():
+    if _interrupt_signal is not None:
+        raise ReaderInterrupted(_interrupt_signal)
+
+
+def reader_has_exited(process):
+    # Keep the leader's PID reserved until we have signalled its group.
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def stop_reader_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        # macOS reports EPERM for a group containing only exited processes.
+        if sys.platform != "darwin" or not reader_has_exited(process):
+            raise
+    process.wait()
+
+    # The OS reaps orphaned descendants. Bound the wait in case reaping is delayed.
+    deadline = monotonic() + 0.5
+    while True:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            if sys.platform != "darwin":
+                raise
+        if monotonic() >= deadline:
+            raise OSError("程序群組清理逾時")
+        sleep(0.01)
+
+
+def run_reader(command, *, text="", cwd=None, env=None, timeout=READER_TIMEOUT) -> bytes:
+    check_interrupted()
+    deadline = monotonic() + timeout
+    # A descendant can inherit stdout or stdin past the leader's exit.
+    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
+        source.write(text.encode("utf-8"))
+        source.seek(0)
+        with subprocess.Popen(
+            command, stdin=source, stdout=output, stderr=subprocess.DEVNULL,
+            cwd=cwd, env={} if env is None else env, start_new_session=True,
+        ) as process:
+            try:
+                while True:
+                    check_interrupted()
+                    remaining = deadline - monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    if reader_has_exited(process):
+                        break
+                    sleep(min(0.01, remaining))
+            finally:
+                stop_reader_group(process)
+            check_interrupted()
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, command)
+        output.seek(0)
+        return output.read()
 
 
 def read_bash(text: str, keys: list[str]) -> tuple[str, dict[str, str]]:
@@ -114,30 +186,57 @@ def read_bash(text: str, keys: list[str]) -> tuple[str, dict[str, str]]:
         directory.cleanup()
 
     version, *fields, terminator = output.decode("utf-8").split("\0")
-    if terminator or len(fields) != 2 * len(keys):
+    if not version or not version.isprintable() or terminator or len(fields) != 2 * len(keys):
         raise ValueError("invalid bash reader output")
-    values = {
-        key: value
-        for key, is_set, value in zip(keys, fields[::2], fields[1::2], strict=True)
-        if is_set == "x"
-    }
+    values = {}
+    for key, is_set, value in zip(keys, fields[::2], fields[1::2], strict=True):
+        if is_set == "x":
+            values[key] = value
+        elif is_set or value:
+            raise ValueError("invalid bash presence field")
+    return version, values
+
+
+def json_reader_result(report, value_types):
+    if not isinstance(report, list) or len(report) != 2:
+        raise ValueError("invalid JSON reader output")
+    version, values = report
+    if not isinstance(version, str) or not version or not version.isprintable():
+        raise ValueError("invalid JSON reader version")
+    if not isinstance(values, dict) or any(not isinstance(value, value_types) for value in values.values()):
+        raise ValueError("invalid JSON reader values")
     return version, values
 
 
 def read_node(text: str) -> tuple[str, dict[str, str]]:
     node = find_executable("node")
-    output = run_reader([node, "--input-type=module", "-e", NODE_READER], text=text)
-    version, values = json.loads(output)
+    deadline = monotonic() + READER_TIMEOUT
+    release = run_reader([node, "--version"]).decode("utf-8").strip()
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?", release, re.ASCII)
+    if match is None:
+        raise ValueError("invalid Node release")
+    version_number = tuple(map(int, match.groups()[:3]))
+    minimum = (21, 7, 0) if version_number[0] == 21 else (20, 12, 0)
+    if version_number < minimum or (version_number == minimum and match[4]):
+        raise ReaderVersionMismatch(release)
+
+    command = [node, "--input-type=module", "-e", NODE_READER]
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, READER_TIMEOUT)
+    output = run_reader(command, text=text, timeout=remaining)
+    version, values = json_reader_result(json.loads(output.decode("utf-8")), str)
+    if version != release[1:]:
+        raise ValueError("inconsistent Node release")
     return version, values
 
 
 def read_python_dotenv(text: str) -> tuple[str, dict[str, str | None]]:
     output = run_reader([sys.executable, "-I", "-c", DOTENV_READER], text=text)
-    report = json.loads(output)
+    report = json.loads(output.decode("utf-8"))
     if report is None:
         raise FileNotFoundError("python-dotenv")
-    version, values = report
-    return version, values
+    return json_reader_result(report, (str, type(None)))
 
 
 @dataclass(frozen=True)
@@ -241,11 +340,17 @@ def collect_reader(read) -> ReaderReport:
     try:
         version, values = read()
     except FileNotFoundError:
-        return ReaderReport("未執行 (未安裝)")
+        return ReaderReport("未執行：找不到")
+    except ReaderVersionMismatch as error:
+        return ReaderReport(f"版本不符 ({error})")
     except subprocess.TimeoutExpired:
         return ReaderReport("失敗 (逾時)")
-    except (OSError, subprocess.CalledProcessError, ValueError):
-        return ReaderReport("失敗")
+    except subprocess.CalledProcessError as error:
+        return ReaderReport(f"失敗 (結束碼 {error.returncode})")
+    except (ValueError, RecursionError):
+        return ReaderReport("失敗 (輸出無法解析)")
+    except OSError as error:
+        return ReaderReport(f"失敗 ({error.strerror or error})")
     return ReaderReport(f"已執行 ({version})", values)
 
 
@@ -299,7 +404,7 @@ def decode_input(content: bytes, *, prefix_size: int | None = None) -> str:
     return text
 
 
-def check(content: bytes) -> CheckReport:
+def check(content: bytes, *, readers=None) -> CheckReport:
     text = decode_input(content)
     parts = text.split("\n")
     line_count = len(parts) if parts[-1] else len(parts) - 1
@@ -331,14 +436,16 @@ def check(content: bytes) -> CheckReport:
             assignments.append(parts[index] + "\n")
             keys.append(row.key)
 
-    readers = {
-        "bash": collect_reader(lambda: read_bash("".join(assignments), keys)),
-        "node": collect_reader(lambda: read_node(text)),
-        "python-dotenv": collect_reader(lambda: read_python_dotenv(text)),
-    }
-    reader_values = [reader.values for reader in readers.values() if reader.values is not None]
-    if len(reader_values) != len(readers):
-        return CheckReport(lines, readers, 4)
+    if readers is None:
+        readers = [
+            ("bash", lambda: read_bash("".join(assignments), keys)),
+            ("node", lambda: read_node(text)),
+            ("python-dotenv", lambda: read_python_dotenv(text)),
+        ]
+    reader_reports = {name: collect_reader(read) for name, read in readers}
+    reader_values = [reader.values for reader in reader_reports.values() if reader.values is not None]
+    if len(reader_values) != len(reader_reports):
+        return CheckReport(lines, reader_reports, 4)
 
     for index, row in enumerate(lines):
         if row.diagnostics:
@@ -351,10 +458,13 @@ def check(content: bytes) -> CheckReport:
             lines[index] = replace(row, status="PORTABLE", value=values.pop())
         else:
             lines[index] = replace(row, status="READER_DISAGREES_ON_SUBSET")
-    return CheckReport(lines, readers, int(any(row.status != "PORTABLE" for row in lines)))
+    return CheckReport(lines, reader_reports, int(any(row.status != "PORTABLE" for row in lines)))
 
 
-def display_value(key: str | None, values: dict[str, str | None]) -> str:
+def display_value(key: str | None, reader: ReaderReport) -> str:
+    values = reader.values
+    if values is None:
+        return reader.status
     if key is None:
         return "(no key)"
     if key not in values:
@@ -374,15 +484,16 @@ def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
         print(f"line {row.number}, column {first.column} {row.status}{key}: {reason}")
         print(f"  bash: 未執行：子集外（{reason}）")
     else:
+        status = "符合子集，未經全部讀取端確認" if row.status == "SUBSET_UNCONFIRMED" else row.status
         if row.key is None:
-            print(f"line {row.number} {row.status}")
+            print(f"line {row.number} {status}")
             return
         print(f"line {row.number}")
         suffix = f" {row.value}" if row.status == "PORTABLE" else ""
-        print(f"{row.key} {row.status}{suffix}")
-        print(f"  bash: {display_value(row.key, readers['bash'].values)}")
+        print(f"{row.key} {status}{suffix}")
+        print(f"  bash: {display_value(row.key, readers['bash'])}")
     for name in ("node", "python-dotenv"):
-        print(f"  {name}: {display_value(row.key, readers[name].values)}")
+        print(f"  {name}: {display_value(row.key, readers[name])}")
 
 
 def main() -> int:
@@ -401,7 +512,7 @@ def main() -> int:
         print(f"{label}: {reader.status}")
     if report.exit_code == 4:
         print("INCOMPLETE")
-    elif not report.lines:
+    if not report.lines:
         print("沒有任何鍵")
     else:
         for row in report.lines:
@@ -410,4 +521,13 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(signum, note_interrupt)
+    try:
+        exit_code = main()
+        check_interrupted()
+    except ReaderInterrupted as error:
+        signum = signal.Signals(error.args[0])
+        print(f"INCOMPLETE: 收到 {signum.name}", file=sys.stderr)
+        exit_code = 128 + signum
+    raise SystemExit(exit_code)

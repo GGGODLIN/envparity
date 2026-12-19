@@ -7,7 +7,7 @@ from hypothesis import given, settings, strategies as st
 
 from envparity import check, read_bash, read_node, read_python_dotenv
 from test_grammar import RECEIPT
-from test_reader_probe import require_executable
+from test_reader_probe import require_executable, require_python_dotenv
 
 
 @lru_cache(maxsize=1)
@@ -67,6 +67,7 @@ def assert_p1_bytes(text, assignments, reported):
 def test_p1_portable_assignments_match_independent_real_reader_bytes():
     require_executable("bash")
     require_executable("node")
+    require_python_dotenv()
     examples = 0
     portable_keys = 0
     generated_keys = 0
@@ -100,6 +101,7 @@ def test_p1_portable_assignments_match_independent_real_reader_bytes():
 def test_p1_oracle_shrinks_a_value_admitted_by_a_widened_subset():
     require_executable("bash")
     require_executable("node")
+    require_python_dotenv()
     widened_alphabet = calibrated_alphabet() + "#"
     failing_lengths = set()
 

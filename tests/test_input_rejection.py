@@ -6,7 +6,7 @@ from time import perf_counter
 
 import pytest
 
-from test_reader_probe import ROOT, require_executable
+from test_reader_probe import ROOT, require_executable, require_python_dotenv
 
 
 @pytest.fixture
@@ -21,8 +21,11 @@ trace_path = os.environ['ENVPARITY_TEST_TRACE']
 
 def trace_launch(event, args):
     if event == 'subprocess.Popen':
+        name = os.path.basename(args[0])
+        if name == 'node' and args[1][1:] == ['--version']:
+            name = 'node --version'
         with open(trace_path, 'a', encoding='utf-8') as trace:
-            trace.write(os.path.basename(args[0]) + '\\n')
+            trace.write(name + '\\n')
 
 sys.addaudithook(trace_launch)
 """,
@@ -51,6 +54,7 @@ sys.addaudithook(trace_launch)
 def real_readers():
     require_executable("bash")
     require_executable("node")
+    require_python_dotenv()
 
 
 def assert_rejected(observation, *details):
@@ -82,7 +86,7 @@ def test_reader_launch_audit_sees_three_readers_for_legal_input(tmp_path, observ
 
     assert_readers_ran(result)
     assert "A PORTABLE 1" in result.stdout.splitlines()
-    assert sorted(launches) == sorted(["bash", "node", os.path.basename(sys.executable)])
+    assert sorted(launches) == sorted(["bash", "node --version", "node", os.path.basename(sys.executable)])
     print(f"legal control exit={result.returncode} launches={launches}")
 
 

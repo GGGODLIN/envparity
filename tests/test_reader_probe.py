@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from importlib.metadata import metadata, version
+from importlib.metadata import PackageNotFoundError, metadata, version
 from pathlib import Path
 
 import pytest
@@ -20,6 +20,13 @@ def require_executable(name):
     if executable is None:
         pytest.skip(f"{name} is not installed")
     return executable
+
+
+def require_python_dotenv():
+    try:
+        return version("python-dotenv")
+    except PackageNotFoundError:
+        pytest.skip("python-dotenv is not installed")
 
 
 def run_cli(tmp_path, content, *, overrides=None):
@@ -44,7 +51,7 @@ def test_one_assignment_is_portable_on_three_real_readers(tmp_path):
     node = require_executable("node")
     bash_version = executable_version([bash, "--noprofile", "--norc", "-c", 'printf "%s" "$BASH_VERSION"'])
     node_version = executable_version([node, "-p", "process.versions.node"])
-    dotenv_version = version("python-dotenv")
+    dotenv_version = require_python_dotenv()
 
     result = run_cli(tmp_path, b"A=1\n")
 
@@ -59,6 +66,7 @@ def test_one_assignment_is_portable_on_three_real_readers(tmp_path):
 def test_one_assignment_wins_over_same_key_in_parent(tmp_path):
     require_executable("bash")
     require_executable("node")
+    require_python_dotenv()
 
     result = run_cli(tmp_path, b"A=1\n", overrides={"A": "parent"})
 
