@@ -1,0 +1,11 @@
+.scratch/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+node_modules/
+dist/
+.pytest_cache/
+.hypothesis/
+.mutmut-cache
+mutants/
