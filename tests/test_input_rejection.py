@@ -103,7 +103,7 @@ def test_invalid_bytes_are_rejected_at_their_first_offset(tmp_path, observe_cli,
 
 
 @pytest.mark.usefixtures("real_readers")
-def test_one_mib_is_accepted_and_one_more_byte_is_rejected(tmp_path, observe_cli):
+def test_one_mib_is_accepted(tmp_path, observe_cli):
     limit = 1_048_576
     path = tmp_path / "exact-size.envfile"
     source = b"".join(f"K{index:05d}=".encode() + b"x" * 8184 + b"\n" for index in range(128))
@@ -116,10 +116,42 @@ def test_one_mib_is_accepted_and_one_more_byte_is_rejected(tmp_path, observe_cli
     assert result.stdout.count(" PORTABLE ") == 128
     assert f"K00127 PORTABLE {'x' * 8184}" in result.stdout.splitlines()
 
+
+def test_one_byte_over_limit_reports_actual_size_and_location(tmp_path, observe_cli):
     path = tmp_path / "one-byte-over.envfile"
-    path.write_bytes(source + b"\n")
+    source = b"".join(f"K{index:05d}=".encode() + b"x" * 504 + b"\n" for index in range(2048))
+    path.write_bytes(source[:-1] + b"x\n")
+
     assert_rejected(
-        observe_cli(path), "exceeds 1,048,576 bytes", "limit 1,048,576 bytes", "byte offset 1048576",
+        observe_cli(path), "1,048,577 bytes", "limit 1,048,576 bytes",
+        "line 2048, column 513, byte offset 1048576 (0-based)",
+    )
+
+
+@pytest.mark.parametrize(
+    "payload, reason",
+    [(b"\xff\0", "invalid UTF-8"), (b"\0\xff", "NUL byte"), (b"\r\xff", "isolated CR")],
+    ids=["invalid-utf8", "nul", "isolated-cr"],
+)
+def test_oversized_file_reports_an_earlier_byte_error(tmp_path, observe_cli, payload, reason):
+    path = tmp_path / "invalid-and-oversized.envfile"
+    path.write_bytes(b"A=1\r\n#\xc3\xa9" + payload + b"x" * 1_048_576)
+
+    assert_rejected(observe_cli(path), reason, "line 2, column 3, byte offset 8 (0-based)")
+
+
+@pytest.mark.parametrize(
+    "ending, column",
+    [(b"\r\n", 1_048_576), ("€".encode(), 1_048_575)],
+    ids=["split-crlf", "split-utf8"],
+)
+def test_oversized_prefix_uses_character_columns_at_split_sequences(tmp_path, observe_cli, ending, column):
+    path = tmp_path / "split-at-limit.envfile"
+    path.write_bytes(b"#\xc3\xa9" + b"x" * 1_048_572 + ending)
+
+    assert_rejected(
+        observe_cli(path), "limit 1,048,576 bytes",
+        f"line 1, column {column}, byte offset 1048576 (0-based)",
     )
 
 
@@ -145,13 +177,16 @@ def test_ten_thousand_lines_are_accepted_and_one_more_is_rejected(tmp_path, obse
 def test_100_mib_is_rejected_in_under_one_second(tmp_path, observe_cli):
     path = tmp_path / "100-mib.envfile"
     with path.open("wb") as stream:
-        # A bad first byte makes a late size check fail without sending the huge file to readers.
-        stream.write(b"\xff")
+        # Match the first 1 MiB plus one byte of the replay without writing the rest.
+        stream.write(b"A=" + b"x" * 1_048_575)
         stream.truncate(100 * 1024 * 1024)
 
     observation = observe_cli(path)
 
-    assert_rejected(observation, "exceeds 1,048,576 bytes", "limit 1,048,576 bytes", "byte offset 1048576")
+    assert_rejected(
+        observation, "104,857,600 bytes", "limit 1,048,576 bytes",
+        "line 1, column 1048577, byte offset 1048576 (0-based)",
+    )
     assert observation[2] < 1, f"100 MiB rejection took {observation[2]:.6f}s"
 
 

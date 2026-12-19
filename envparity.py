@@ -2,11 +2,13 @@
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from codecs import getincrementaldecoder
 from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -260,30 +262,40 @@ def read_input(path: str) -> bytes:
             if not chunk:
                 return bytes(content)
             content.extend(chunk)
-    raise InputRejected(
-        f"file exceeds {MAX_INPUT_BYTES:,} bytes (limit {MAX_INPUT_BYTES:,} bytes), "
-        f"byte offset {MAX_INPUT_BYTES} (0-based)"
+        size = os.fstat(source.fileno()).st_size
+
+    prefix = decode_input(bytes(content), prefix_size=MAX_INPUT_BYTES)
+    raise input_position_error(
+        prefix, MAX_INPUT_BYTES, f"file size {size:,} bytes exceeds limit {MAX_INPUT_BYTES:,} bytes",
     )
 
 
-def invalid_byte_error(content: bytes, offset: int, reason: str) -> InputRejected:
-    prefix = content[:offset].decode("utf-8")
+def input_position_error(prefix: str, offset: int, reason: str) -> InputRejected:
     line = prefix.count("\n") + 1
     column = len(prefix.rpartition("\n")[2]) + 1
     return InputRejected(f"{reason} at line {line}, column {column}, byte offset {offset} (0-based)")
 
 
-def decode_input(content: bytes) -> str:
+def decode_input(content: bytes, *, prefix_size: int | None = None) -> str:
+    end = len(content) if prefix_size is None else prefix_size
+    # The first excess byte is lookahead for a CR at the end of the prefix.
     forbidden = re.search(rb"\x00|\r(?!\n)", content)
-    end = forbidden.start() if forbidden else len(content)
-    # Decoding the prefix first reports any earlier UTF-8 error before the forbidden byte.
+    if forbidden and forbidden.start() >= end:
+        forbidden = None
+    if forbidden:
+        end = forbidden.start()
+
+    # Decode before the forbidden byte to detect earlier errors. An incomplete
+    # sequence at the size boundary can belong to a character beyond that boundary.
+    final = prefix_size is None or forbidden is not None
     try:
-        text = content[:end].decode("utf-8")
+        text = getincrementaldecoder("utf-8")().decode(content[:end], final=final)
     except UnicodeDecodeError as error:
-        raise invalid_byte_error(content, error.start, "invalid UTF-8") from None
+        prefix = content[:error.start].decode("utf-8")
+        raise input_position_error(prefix, error.start, "invalid UTF-8") from None
     if forbidden:
         reason = "NUL byte" if forbidden[0] == b"\0" else "isolated CR (expected LF after CR)"
-        raise invalid_byte_error(content, end, reason)
+        raise input_position_error(text, end, reason)
     return text
 
 
