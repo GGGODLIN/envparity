@@ -15,7 +15,7 @@ from codecs import getincrementaldecoder
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic, sleep
 from types import FrameType
@@ -24,6 +24,12 @@ from typing import TypeAlias, cast
 
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 EXPORT = re.compile(r"export[ \t]+")
+# Unicode DerivedCoreProperties.txt: Default_Ignorable_Code_Point.
+DEFAULT_IGNORABLE = re.compile(
+    r"[\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f"
+    r"\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff"
+    r"\uffa0\ufff0-\ufff8\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
+)
 # Measured by calibrate_characters.py and recorded in safe-characters.json.
 SAFE_VALUE_CHARACTERS = frozenset(
     "!%*+,-./0123456789:=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{}"
@@ -120,7 +126,9 @@ def check_interrupted() -> None:
 
 def reader_has_exited(process: subprocess.Popen[bytes]) -> bool:
     # Keep the leader's PID reserved until we have signalled its group.
-    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    # macOS can report a stopped child even with WEXITED.
+    return status is not None and status.si_code in (os.CLD_EXITED, os.CLD_KILLED, os.CLD_DUMPED)
 
 
 def stop_reader_group(process: subprocess.Popen[bytes]) -> None:
@@ -162,12 +170,11 @@ class _ReaderBudget:
 
 def run_reader(
     command: Sequence[str], *, text: str = "", cwd: str | Path | None = None,
-    env: Mapping[str, str] | None = None, timeout: float = READER_TIMEOUT,
-    budget: _ReaderBudget | None = None,
+    env: Mapping[str, str] | None = None, budget: _ReaderBudget | None = None,
 ) -> bytes:
     check_interrupted()
     if budget is None:
-        budget = _ReaderBudget(timeout)
+        budget = _ReaderBudget()
     # A descendant can inherit stdout or stdin past the leader's exit.
     with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
         source.write(text.encode("utf-8"))
@@ -281,6 +288,11 @@ class LineReport:
     diagnostics: tuple[Diagnostic, ...] = ()
     status: str = "SUBSET_UNCONFIRMED"
     value: str | None = None
+    byte_offset: int = 0
+
+    @property
+    def position_column(self) -> int:
+        return self.diagnostics[0].column if self.diagnostics else self.key_column
 
 
 @dataclass(frozen=True)
@@ -294,18 +306,19 @@ class CheckReport:
     lines: list[LineReport]
     readers: dict[str, ReaderReport]
     exit_code: int
-    unmatched_keys: dict[str, dict[str, str | None]] = field(default_factory=dict)
+    unmatched_keys: dict[str, dict[str, str | None]]
 
 
 def escape_text(text: str, quote: str = "") -> str:
-    if text.isprintable() and "\\" not in text and (not quote or quote not in text):
+    if (text.isprintable() and "\\" not in text and (not quote or quote not in text)
+            and not DEFAULT_IGNORABLE.search(text)):
         return text
 
     escaped = []
     for character in text:
         if character in ("\\", quote):
             escaped.append("\\" + character)
-        elif not character.isprintable():
+        elif not character.isprintable() or DEFAULT_IGNORABLE.fullmatch(character):
             code = ord(character)
             if code <= 0xFF:
                 escaped.append(f"\\x{code:02x}")
@@ -506,12 +519,15 @@ def _classify_lines(parts: list[str]) -> list[LineReport]:
         lines.append(classify_line(len(parts), parts[-1], False))
 
     counts = Counter(row.key for row in lines if row.key is not None)
+    line_offset = 0
     for index, row in enumerate(lines):
         if row.key is not None and counts[row.key] > 1:
             duplicate = Diagnostic(row.key_column, "DUPLICATE_KEY")
-            lines[index] = replace(
-                row, diagnostics=(duplicate, *row.diagnostics), status="OUTSIDE_SUBSET",
-            )
+            row = replace(row, diagnostics=(duplicate, *row.diagnostics), status="OUTSIDE_SUBSET")
+        line = parts[index]
+        prefix_size = len(line[:row.position_column - 1].encode("utf-8"))
+        lines[index] = replace(row, byte_offset=line_offset + prefix_size)
+        line_offset += len(line.encode("utf-8")) + 1
     return lines
 
 
@@ -597,20 +613,23 @@ def display_value(key: str | None, reader: ReaderReport) -> str:
 
 
 def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
+    position = f"line {row.number}"
+    if row.diagnostics or row.status == "READER_DISAGREES_ON_SUBSET":
+        position += f", column {row.position_column}, byte offset {row.byte_offset} (0-based)"
     if row.diagnostics:
         first, *additional = row.diagnostics
         reason = first.reason
         for issue in additional:
             reason += f" / {issue.reason} (column {issue.column})"
         key = f" {escape_text(row.key)}" if row.key else ""
-        print(f"line {row.number}, column {first.column} {row.status}{key}: {reason}")
+        print(f"{position} {row.status}{key}: {reason}")
         print(f"  bash: not run: outside subset ({reason})")
     else:
         status = "in subset, not confirmed by every reader" if row.status == "SUBSET_UNCONFIRMED" else row.status
         if row.key is None:
-            print(f"line {row.number} {status}")
+            print(f"{position} {status}")
             return
-        print(f"line {row.number}")
+        print(position)
         suffix = f" {escape_text(row.value)}" if row.value is not None else ""
         print(f"{escape_text(row.key)} {status}{suffix}")
         print(f"  bash: {display_value(row.key, readers['bash'])}")

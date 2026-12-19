@@ -2,7 +2,19 @@ import shutil
 import subprocess
 from importlib.metadata import PackageNotFoundError, version
 
-from test_reader_probe import NODE_REQUIREMENT, executable_version, node_supports_parse_env
+import pytest
+
+from test_reader_probe import (
+    NODE_REQUIREMENT, executable_version, node_supports_parse_env,
+    require_executable, require_node_parse_env, require_python_dotenv,
+)
+
+
+@pytest.fixture
+def real_readers():
+    require_executable("bash")
+    require_node_parse_env()
+    require_python_dotenv()
 
 
 def pytest_terminal_summary(terminalreporter):

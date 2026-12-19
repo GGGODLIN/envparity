@@ -72,7 +72,7 @@ def has_bash_exclusion(source: str, lines: list[str]) -> bool:
     for heading, bash_row in zip(lines, lines[1:]):
         if not bash_row.startswith("  bash: not run: outside subset ("):
             continue
-        match = re.match(r"line ([0-9]+), column [0-9]+ OUTSIDE_SUBSET\b", heading)
+        match = re.match(r"line ([0-9]+), column [0-9]+, byte offset [0-9]+ \(0-based\) OUTSIDE_SUBSET\b", heading)
         if match and any(token in source_lines[int(match[1]) - 1] for token in ("$(", "`", ";", "|", "&", "<", ">")):
             return True
     return False
@@ -97,9 +97,9 @@ def current_commit() -> str:
         return "unknown (git not found)"
     if inside.returncode or inside.stdout.strip() != "true":
         return "unknown (no git metadata)"
-    commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
-    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
-    return commit + ("+dirty" if dirty else "")
+    if subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=ROOT):
+        raise ReplayError("Git worktree has uncommitted changes")
+    return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
 
 
 def record_samples() -> tuple[list[Recording], dict[str, str]]:

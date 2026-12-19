@@ -4,17 +4,10 @@ import subprocess
 import pytest
 
 import envparity
-from test_reader_probe import ROOT, require_executable, require_node_parse_env, require_python_dotenv, run_cli
+from test_reader_probe import ROOT, require_node_parse_env, run_cli
 
 
 RECEIPT = ROOT / "safe-characters.json"
-
-
-@pytest.fixture
-def real_readers():
-    require_executable("bash")
-    require_node_parse_env()
-    require_python_dotenv()
 
 
 def test_safe_characters_match_the_real_reader_receipt():
@@ -47,7 +40,7 @@ def test_safe_characters_match_the_real_reader_receipt():
 def test_inline_hash_reports_reader_values_and_column(tmp_path):
     result = run_cli(tmp_path, b"A=abc#123\n")
     assert result.returncode == 1
-    assert "line 1, column 6 OUTSIDE_SUBSET A: UNSAFE_VALUE_CHARACTER '#'" in result.stdout
+    assert "line 1, column 6, byte offset 5 (0-based) OUTSIDE_SUBSET A: UNSAFE_VALUE_CHARACTER '#'" in result.stdout
     assert "  bash: not run: outside subset (UNSAFE_VALUE_CHARACTER '#')" in result.stdout
     assert "  node: 'abc'\n  python-dotenv: 'abc#123'" in result.stdout
 
@@ -56,7 +49,7 @@ def test_inline_hash_reports_reader_values_and_column(tmp_path):
 def test_crlf_assignment_reports_the_cr_column(tmp_path):
     result = run_cli(tmp_path, b"D=x\r\n")
     assert result.returncode == 1
-    assert "line 1, column 4 OUTSIDE_SUBSET D: CRLF" in result.stdout
+    assert "line 1, column 4, byte offset 3 (0-based) OUTSIDE_SUBSET D: CRLF" in result.stdout
     assert "  bash: not run: outside subset (CRLF)" in result.stdout
 
 
@@ -64,7 +57,7 @@ def test_crlf_assignment_reports_the_cr_column(tmp_path):
 def test_bom_is_an_invalid_key_character(tmp_path):
     result = run_cli(tmp_path, "\ufeffA=x\n".encode())
     assert result.returncode == 1
-    assert "line 1, column 1 OUTSIDE_SUBSET \\ufeffA: INVALID_KEY_CHARACTER '\\uFEFF' (U+FEFF)" in result.stdout
+    assert "line 1, column 1, byte offset 0 (0-based) OUTSIDE_SUBSET \\ufeffA: INVALID_KEY_CHARACTER '\\uFEFF' (U+FEFF)" in result.stdout
     assert "  node: 'x'\n  python-dotenv: 'x'" in result.stdout
 
 
@@ -89,7 +82,7 @@ def test_rejected_syntax_reports_its_reason_and_location(tmp_path, source, key, 
     result = run_cli(tmp_path, source)
     assert result.returncode == 1
     subject = f" {key}" if key else ""
-    assert f"line 1, column {column} OUTSIDE_SUBSET{subject}: {reason}" in result.stdout
+    assert f"line 1, column {column}, byte offset {column - 1} (0-based) OUTSIDE_SUBSET{subject}: {reason}" in result.stdout
     assert f"  bash: not run: outside subset ({reason})" in result.stdout
     if not key:
         assert "  node: (no key)\n  python-dotenv: (no key)" in result.stdout
@@ -101,11 +94,11 @@ def test_bare_key_counts_as_a_duplicate(tmp_path, source, bare_line):
     result = run_cli(tmp_path, source)
     assert result.returncode == 1
     lines = result.stdout.splitlines()
-    for number in (1, 2):
+    for number, offset in enumerate((0, 2 if bare_line == 1 else 4), 1):
         reason = "DUPLICATE_KEY"
         if number == bare_line:
             reason += " / MISSING_EQUALS (column 2)"
-        assert f"line {number}, column 1 OUTSIDE_SUBSET A: {reason}" in lines
+        assert f"line {number}, column 1, byte offset {offset} (0-based) OUTSIDE_SUBSET A: {reason}" in lines
         assert f"  bash: not run: outside subset ({reason})" in lines
 
 
@@ -113,9 +106,9 @@ def test_bare_key_counts_as_a_duplicate(tmp_path, source, bare_line):
 def test_both_duplicate_assignments_report_the_readers_final_value(tmp_path):
     result = run_cli(tmp_path, b"KEY=x\nKEY=y\n")
     assert result.returncode == 1
-    for number in (1, 2):
+    for number, offset in enumerate((0, 6), 1):
         assert (
-            f"line {number}, column 1 OUTSIDE_SUBSET KEY: DUPLICATE_KEY\n"
+            f"line {number}, column 1, byte offset {offset} (0-based) OUTSIDE_SUBSET KEY: DUPLICATE_KEY\n"
             "  bash: not run: outside subset (DUPLICATE_KEY)\n"
             "  node: 'y'\n  python-dotenv: 'y'"
         ) in result.stdout
@@ -134,7 +127,7 @@ def test_blank_and_comment_lines_are_portable_without_keys(tmp_path, source):
 @pytest.mark.usefixtures("real_readers")
 def test_comment_with_equals_reports_the_separator_without_a_key(tmp_path):
     result = run_cli(tmp_path, b"# NOTE=x\n")
-    assert "line 1, column 7 OUTSIDE_SUBSET: COMMENT_WITH_EQUALS" in result.stdout.splitlines()
+    assert "line 1, column 7, byte offset 6 (0-based) OUTSIDE_SUBSET: COMMENT_WITH_EQUALS" in result.stdout.splitlines()
     assert result.returncode == 1
 
 
@@ -147,15 +140,25 @@ def test_portable_assignments_keep_original_line_numbers_and_empty_values(tmp_pa
             f"line {number}\n{key} PORTABLE {value}\n"
             f"  bash: {value!r}\n  node: {value!r}\n  python-dotenv: {value!r}"
         ) in result.stdout
-    assert "line 2, column 5 OUTSIDE_SUBSET MID: QUOTED_VALUE" in result.stdout
+    assert "line 2, column 5, byte offset 14 (0-based) OUTSIDE_SUBSET MID: QUOTED_VALUE" in result.stdout
+
+
+@pytest.mark.usefixtures("real_readers")
+def test_subset_diagnostics_count_utf8_bytes_and_original_line_endings(tmp_path):
+    result = run_cli(tmp_path, "# 中文\n# é\r\nA=x#y\n".encode())
+
+    assert result.returncode == 1
+    lines = result.stdout.splitlines()
+    assert "line 2, column 4, byte offset 13 (0-based) OUTSIDE_SUBSET: CRLF" in lines
+    assert "line 3, column 4, byte offset 18 (0-based) OUTSIDE_SUBSET A: UNSAFE_VALUE_CHARACTER '#'" in lines
 
 
 @pytest.mark.usefixtures("real_readers")
 def test_reader_disagreement_on_assignment_inside_multiline_value(tmp_path):
-    result = run_cli(tmp_path, b'A="first\nB=1\nlast"\nC=2\n')
+    result = run_cli(tmp_path, 'A="中文\nB=1\nlast"\nC=2\n'.encode())
     assert result.returncode == 1
     assert (
-        "line 2\nB READER_DISAGREES_ON_SUBSET\n"
+        "line 2, column 1, byte offset 10 (0-based)\nB READER_DISAGREES_ON_SUBSET\n"
         "  bash: '1'\n  node: (missing)\n  python-dotenv: (missing)"
     ) in result.stdout
     assert "line 4\nC PORTABLE 2" in result.stdout
@@ -166,7 +169,7 @@ def test_reader_disagreement_on_assignment_inside_multiline_value(tmp_path):
 def test_shell_special_names_are_reported_without_sourcing(tmp_path, key):
     result = run_cli(tmp_path, f"{key}=value\n".encode())
     assert result.returncode == 1
-    assert f"line 1, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME" in result.stdout
+    assert f"line 1, column 1, byte offset 0 (0-based) OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME" in result.stdout
     assert "  bash: not run: outside subset (SHELL_SPECIAL_NAME)" in result.stdout
     assert "  node: 'value'\n  python-dotenv: 'value'" in result.stdout
 
@@ -187,6 +190,6 @@ def test_node_special_name_reports_the_installed_readers_value(tmp_path):
     expected = repr(values["__proto__"]) if "__proto__" in values else "(missing)"
     result = run_cli(tmp_path, source)
     assert result.returncode == 1
-    assert "line 1, column 1 OUTSIDE_SUBSET __proto__: NODE_SPECIAL_NAME" in result.stdout
+    assert "line 1, column 1, byte offset 0 (0-based) OUTSIDE_SUBSET __proto__: NODE_SPECIAL_NAME" in result.stdout
     assert "  bash: not run: outside subset (NODE_SPECIAL_NAME)" in result.stdout
     assert f"  node: {expected}\n  python-dotenv: 'x'" in result.stdout

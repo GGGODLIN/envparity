@@ -55,7 +55,7 @@ def assert_report(result, versions, body, *, exit_code=1, node_status=None):
 
 def outside_row(key, column, reason, node, dotenv):
     return (
-        f"line 1, column {column} OUTSIDE_SUBSET {key}: {reason}\n"
+        f"line 1, column {column}, byte offset {column - 1} (0-based) OUTSIDE_SUBSET {key}: {reason}\n"
         f"  bash: not run: outside subset ({reason})\n"
         f"  node: {node}\n"
         f"  python-dotenv: {dotenv}\n"
@@ -90,6 +90,23 @@ def test_visible_unicode_value_is_preserved(tmp_path, versions):
     assert_report(other, versions, outside_row("C", 3, "QUOTED_VALUE", "'日文'", "'日文'"))
     with pytest.raises(AssertionError):
         assert_report(other, versions, expected)
+
+
+@pytest.mark.parametrize(
+    "character, escape",
+    [
+        pytest.param("\u034f", r"\u034f", id="grapheme-joiner"),
+        pytest.param("\u115f", r"\u115f", id="hangul-filler"),
+        pytest.param("\ufe0f", r"\ufe0f", id="variation-selector"),
+    ],
+)
+def test_default_ignorable_values_are_escaped(tmp_path, versions, character, escape):
+    result = run_report(tmp_path, f"A={character}\n".encode())
+
+    assert result.returncode == 1
+    for reader in (b"node", b"python-dotenv"):
+        assert b"  " + reader + b": '" + escape.encode("ascii") + b"'" in result.stdout.splitlines()
+    assert character.encode("utf-8") not in result.stdout
 
 
 @pytest.mark.parametrize(

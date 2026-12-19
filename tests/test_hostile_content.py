@@ -6,18 +6,11 @@ import sys
 
 import pytest
 
-from test_reader_probe import ROOT, require_executable, require_node_parse_env, require_python_dotenv
+from test_reader_probe import ROOT, require_executable
 
 
 BASH_SKIPPED = "  bash: not run: outside subset"
 ASSIGNMENT_COMMAND = "K=x {write}"
-
-
-@pytest.fixture
-def real_readers():
-    require_executable("bash")
-    require_node_parse_env()
-    require_python_dotenv()
 
 
 def run_probe(tmp_path, source):
@@ -164,12 +157,14 @@ def test_bash_startup_assignments_leave_bash_output_intact(tmp_path, marker):
     assert_outside_rows(result, 2, 3, 4, 5)
     lines = result.stdout.splitlines()
     assert lines[0].startswith("bash: ran (")
+    offset = len(b"BEFORE=first\n")
     for number, (key, value) in enumerate(settings.items(), 2):
         assert (
-            f"line {number}, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME\n"
+            f"line {number}, column 1, byte offset {offset} (0-based) OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME\n"
             f"{BASH_SKIPPED} (SHELL_SPECIAL_NAME)\n"
             f"  node: {str(value)!r}\n  python-dotenv: {str(value)!r}"
         ) in result.stdout
+        offset += len(f"{key}={value}\n".encode("utf-8"))
     for number, key, value in [(1, "BEFORE", "first"), (6, "AFTER", "last")]:
         row = lines.index(f"line {number}")
         assert lines[row + 1].startswith(f"{key} ")
@@ -183,7 +178,7 @@ def test_bash_special_variables_are_not_portable(tmp_path, key):
 
     assert_outside_rows(result, 1)
     assert (
-        f"line 1, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME\n"
+        f"line 1, column 1, byte offset 0 (0-based) OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME\n"
         f"{BASH_SKIPPED} (SHELL_SPECIAL_NAME)\n"
         "  node: 'literal'\n  python-dotenv: 'literal'"
     ) in result.stdout

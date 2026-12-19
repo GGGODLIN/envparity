@@ -124,7 +124,7 @@ def test_reader_failure_and_outside_subset_are_both_reported(tmp_path, isolated_
     result = observed_cli(tmp_path, isolated_path, label="mixed failure", content=b"A=1\nB='x'\n")
 
     assert result.returncode == 4
-    assert "line 2, column 3 OUTSIDE_SUBSET B: QUOTED_VALUE" in result.stdout.splitlines()
+    assert "line 2, column 3, byte offset 6 (0-based) OUTSIDE_SUBSET B: QUOTED_VALUE" in result.stdout.splitlines()
     assert "  node: failed (exit code 7)" in result.stdout.splitlines()
     assert "  python-dotenv: 'x'" in result.stdout.splitlines()
     assert_incomplete(result)
@@ -136,6 +136,7 @@ def tracked_bash(bin_dir, receipt, outcome):
         f"""
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -150,6 +151,8 @@ if {outcome!r} == 'success':
     sys.stdout.buffer.write(b'5.2.0\\0x\\0' + b'1\\0')
 elif {outcome!r} == 'failure':
     sys.exit(7)
+elif {outcome!r} == 'stopped':
+    os.kill(os.getpid(), signal.SIGSTOP)
 else:
     time.sleep(30)
 """,
@@ -207,7 +210,7 @@ def track_process(command, *, cwd, env, receipt):
             raise
 
 
-@pytest.mark.parametrize("ending", ["success", "failure", "timeout", "SIGINT", "SIGTERM"])
+@pytest.mark.parametrize("ending", ["success", "failure", "timeout", "stopped", "SIGINT", "SIGTERM"])
 def test_cli_reclaims_reader_group_and_directory(tmp_path, isolated_path, ending):
     if ending == "success":
         require_python_dotenv()
@@ -230,10 +233,10 @@ def test_cli_reclaims_reader_group_and_directory(tmp_path, isolated_path, ending
         log_cli(ending, cli.returncode, elapsed, stdout, stderr)
         assert_reclaimed(ending, receipt)
 
-        if ending == "timeout":
-            assert 5 <= elapsed <= 6
+        if ending in {"timeout", "stopped"}:
             assert cli.returncode == 4
             assert "bash: failed (timeout)" in stdout.splitlines()
+            assert 5 <= elapsed <= 6
             assert f"A {UNCONFIRMED}" in stdout.splitlines()
         elif ending == "success":
             assert cli.returncode == 0

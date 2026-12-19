@@ -7,7 +7,7 @@ from time import perf_counter
 
 import pytest
 
-from test_reader_probe import ROOT, require_executable, require_node_parse_env, require_python_dotenv
+from test_reader_probe import ROOT
 
 
 @pytest.fixture
@@ -49,13 +49,6 @@ sys.addaudithook(trace_launch)
         return result, trace.read_text(encoding="utf-8").splitlines(), elapsed
 
     return run
-
-
-@pytest.fixture
-def real_readers():
-    require_executable("bash")
-    require_node_parse_env()
-    require_python_dotenv()
 
 
 def assert_rejected(observation, *details):

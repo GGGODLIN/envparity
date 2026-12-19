@@ -118,26 +118,46 @@ def test_replay_records_unknown_provenance_and_reader_versions_without_git_metad
         assert page.text[f"version-{reader}"] == version
 
 
-def test_dirty_git_worktree_is_labeled_dirty(tmp_path):
+@pytest.fixture
+def git_checkout(tmp_path):
     require_executable("bash")
     require_node_parse_env()
     require_python_dotenv()
     git = require_executable("git")
     root = tmp_path / "checkout"
     copy_source(root)
+    shutil.copyfile(ROOT / ".gitignore", root / ".gitignore")
     # Keep the caller's global hooks and signing settings out of this throwaway repository.
     options = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                "-c", "user.name=envparity", "-c", "user.email=envparity@example.invalid"]
     for args in (["init", "--quiet"], ["add", "."], ["commit", "--quiet", "-m", "sample"]):
         subprocess.run([git, *options, *args], cwd=root, check=True, timeout=10)
+    return root, git
+
+
+def test_clean_git_worktree_records_commit(tmp_path, git_checkout):
+    root, git = git_checkout
     commit = subprocess.check_output([git, "rev-parse", "--short", "HEAD"], cwd=root, text=True, timeout=5).strip()
-    (root / "notes.envfile").write_text("A=1\n", encoding="utf-8")
     output = tmp_path / "replay.html"
 
     result = run_generator(tmp_path, output, root=root)
 
     assert result.returncode == 0, result.stderr or result.stdout
-    assert ReplayPage(output.read_bytes()).text["commit"] == f"{commit}+dirty"
+    assert ReplayPage(output.read_bytes()).text["commit"] == commit
+
+
+def test_dirty_git_worktree_rejects_replay_and_preserves_page(tmp_path, git_checkout):
+    root, _ = git_checkout
+    (root / "notes.envfile").write_text("A=1\n", encoding="utf-8")
+    output = tmp_path / "replay.html"
+    previous = b"<!doctype html><title>Previous replay</title>"
+    output.write_bytes(previous)
+
+    result = run_generator(tmp_path, output, root=root)
+
+    assert result.returncode == 1, result.stderr or result.stdout
+    assert "Git worktree has uncommitted changes" in result.stderr
+    assert output.read_bytes() == previous
 
 
 def test_replay_matches_direct_cli_for_every_sample(replay, tmp_path):
@@ -281,7 +301,8 @@ def test_replay_accepts_a_disagreement_on_the_subset(copied_generator):
     assert result.returncode == 0, result.stderr or result.stdout
     page = ReplayPage(output)
     assert page.text[f"exit-{name}"] == "1"
-    assert "\nB READER_DISAGREES_ON_SUBSET\n" in page.text[f"stdout-{name}"]
+    assert ("\nline 2, column 1, byte offset 9 (0-based)\nB READER_DISAGREES_ON_SUBSET\n"
+            in page.text[f"stdout-{name}"])
 
 
 def assert_demo_public_url(demo):

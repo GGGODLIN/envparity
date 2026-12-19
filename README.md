@@ -29,7 +29,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - Node uses `util.parseEnv` on the original file content. The file reaches Node as data after startup, so an assignment such as `NODE_OPTIONS=...` stays data. The CLI does not use `--env-file`.
 - python-dotenv also parses the original content. All three reader processes start with fresh environments. Bash receives a controlled `PATH` that points to a nonexistent directory.
 - The report shows each reader's version or the reason for failure. A missing, unsupported, timed-out, or broken reader makes the comparison `INCOMPLETE`. A line that fits the grammar needs all three reader results before it can be marked `PORTABLE`. The readers run concurrently with a five-second deadline per reader. Node's version probe and parse share Node's deadline.
-- Inputs over 1 MiB or 10,000 lines, non-regular files, and files containing invalid UTF-8, NUL, or an isolated CR are rejected before comparison. For input-byte errors the diagnostic includes the line, column, and byte offset.
+- Inputs over 1 MiB or 10,000 lines, non-regular files, and files containing invalid UTF-8, NUL, or an isolated CR are rejected before comparison. Input-byte errors and line diagnostics show the line and column (both 1-based) and the byte offset from the start of the UTF-8 file (0-based).
 
 ## Exit codes
 
