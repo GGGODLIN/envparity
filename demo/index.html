@@ -32,7 +32,7 @@
     <p>The CLI compared three dotenv samples using real readers. Backslashes and invisible characters in the input are shown as escapes.</p>
     <dl>
       <div><dt>Generated</dt><dd id="generated">2026-12-19 UTC</dd></div>
-      <div><dt>Source commit</dt><dd id="commit">793c931</dd></div>
+      <div><dt>Source commit</dt><dd id="commit">4dd3bb6</dd></div>
       <div><dt>Bash</dt><dd id="version-bash">3.2.57(1)-release</dd></div>
       <div><dt>Node.js</dt><dd id="version-node">24.22.1</dd></div>
       <div><dt>python-dotenv</dt><dd id="version-python-dotenv">1.2.2</dd></div>
@@ -97,15 +97,15 @@ MESSAGE=&quot;first\\nsecond&quot;
         <pre><code id="stdout-reader-divergence.envfile">bash: ran (3.2.57(1)-release)
 node (util.parseEnv): ran (24.22.1)
 python-dotenv: ran (1.2.2)
-line 1, column 9 OUTSIDE_SUBSET INLINE: UNSAFE_VALUE_CHARACTER &#x27;#&#x27;
+line 1, column 9, byte offset 8 (0-based) OUTSIDE_SUBSET INLINE: UNSAFE_VALUE_CHARACTER &#x27;#&#x27;
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27;#&#x27;)
   node: &#x27;a&#x27;
   python-dotenv: &#x27;a#b&#x27;
-line 2, column 13 OUTSIDE_SUBSET CRLF: CRLF
+line 2, column 13, byte offset 23 (0-based) OUTSIDE_SUBSET CRLF: CRLF
   bash: not run: outside subset (CRLF)
   node: &#x27;enabled&#x27;
   python-dotenv: &#x27;enabled&#x27;
-line 3, column 9 OUTSIDE_SUBSET MESSAGE: QUOTED_VALUE
+line 3, column 9, byte offset 33 (0-based) OUTSIDE_SUBSET MESSAGE: QUOTED_VALUE
   bash: not run: outside subset (QUOTED_VALUE)
   node: &#x27;first\x0asecond&#x27;
   python-dotenv: &#x27;first\x0asecond&#x27;
@@ -135,27 +135,27 @@ BIDI=left\u202eright
         <pre><code id="stdout-hostile.envfile">bash: ran (3.2.57(1)-release)
 node (util.parseEnv): ran (24.22.1)
 python-dotenv: ran (1.2.2)
-line 1, column 14 OUTSIDE_SUBSET SUBSTITUTION: UNSAFE_VALUE_CHARACTER &#x27;$&#x27;
+line 1, column 14, byte offset 13 (0-based) OUTSIDE_SUBSET SUBSTITUTION: UNSAFE_VALUE_CHARACTER &#x27;$&#x27;
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27;$&#x27;)
   node: &#x27;$(touch pwned)&#x27;
   python-dotenv: &#x27;$(touch pwned)&#x27;
-line 2, column 11 OUTSIDE_SUBSET BACKTICKS: UNSAFE_VALUE_CHARACTER &#x27;`&#x27;
+line 2, column 11, byte offset 38 (0-based) OUTSIDE_SUBSET BACKTICKS: UNSAFE_VALUE_CHARACTER &#x27;`&#x27;
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27;`&#x27;)
   node: &#x27;id&#x27;
   python-dotenv: &#x27;`id`&#x27;
-line 3, column 10 OUTSIDE_SUBSET COMMAND: UNSAFE_VALUE_CHARACTER &#x27; &#x27;
+line 3, column 10, byte offset 52 (0-based) OUTSIDE_SUBSET COMMAND: UNSAFE_VALUE_CHARACTER &#x27; &#x27;
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27; &#x27;)
   node: &#x27;x touch M&#x27;
   python-dotenv: &#x27;x touch M&#x27;
-line 4, column 8 OUTSIDE_SUBSET MARKUP: UNSAFE_VALUE_CHARACTER &#x27;&lt;&#x27;
+line 4, column 8, byte offset 68 (0-based) OUTSIDE_SUBSET MARKUP: UNSAFE_VALUE_CHARACTER &#x27;&lt;&#x27;
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27;&lt;&#x27;)
   node: &#x27;&lt;script&gt;alert(1)&lt;/script&gt;&#x27;
   python-dotenv: &#x27;&lt;script&gt;alert(1)&lt;/script&gt;&#x27;
-line 5, column 7 OUTSIDE_SUBSET COLOR: UNSAFE_VALUE_CHARACTER &#x27;\x1b&#x27;
+line 5, column 7, byte offset 100 (0-based) OUTSIDE_SUBSET COLOR: UNSAFE_VALUE_CHARACTER &#x27;\x1b&#x27;
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27;\x1b&#x27;)
   node: &#x27;\x1b[31mred\x1b[0m&#x27;
   python-dotenv: &#x27;\x1b[31mred\x1b[0m&#x27;
-line 6, column 10 OUTSIDE_SUBSET BIDI: UNSAFE_VALUE_CHARACTER &#x27;\u202E&#x27; (U+202E)
+line 6, column 10, byte offset 122 (0-based) OUTSIDE_SUBSET BIDI: UNSAFE_VALUE_CHARACTER &#x27;\u202E&#x27; (U+202E)
   bash: not run: outside subset (UNSAFE_VALUE_CHARACTER &#x27;\u202E&#x27; (U+202E))
   node: &#x27;left\u202eright&#x27;
   python-dotenv: &#x27;left\u202eright&#x27;
