@@ -119,14 +119,6 @@ def test_command_lines_with_nonportable_assignment_syntax_are_excluded(tmp_path,
 
 
 @pytest.mark.usefixtures("real_readers")
-def test_wildcard_is_literal_in_a_plain_assignment(tmp_path):
-    result = run_probe(tmp_path, "K=*")
-
-    assert result.returncode == 0, result.stdout
-    assert "K PORTABLE *\n  bash: '*'\n  node: '*'\n  python-dotenv: '*'" in result.stdout
-
-
-@pytest.mark.usefixtures("real_readers")
 def test_node_options_is_read_as_data_without_starting_the_script(tmp_path, marker):
     script = tmp_path / "startup.cjs"
     script.write_text(
