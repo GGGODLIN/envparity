@@ -107,4 +107,4 @@ Regenerate it from the repository root with the same environment as the CLI.
 
 The generator records the source commit from a clean Git worktree. From a source archive it records `unknown (no git metadata)`. If the worktree has uncommitted changes or a reader fails, the generator reports the reason and preserves the previous page.
 
-Public URL: added after deployment
+Public URL: https://envparity.vercel.app/
