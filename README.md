@@ -5,7 +5,7 @@
 .venv/bin/python -m envparity path/to/file
 ```
 
-Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. Use stable Node.js releases. If Node.js is missing or unsupported, tests that require it are skipped with a reason.
+Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. Use stable Node.js releases. If Node.js is missing or unsupported, tests that require it are skipped with a reason. On Debian or Ubuntu, install the `python3-venv` package first; a fresh Ubuntu 24.04 image does not include it.
 
 ## Precision
 
@@ -81,7 +81,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - **Non-ASCII value** is outside the subset. The tool decodes valid UTF-8 but gives no portability verdict for these values.
 - **Rewrite suggestions** are outside scope. The CLI diagnoses the file and leaves it untouched.
 - **Extra reader keys** are ignored when they have no corresponding key in the source report. The case table verifies this with a test reader.
-- **Bash 5.x runtime** is unverified locally. The project checked its manual for special names and ran the local calibration with Bash 3.2.57.
+- **Bash 5.x runtime** was not used for the character calibration, which ran with Bash 3.2.57 on macOS. The special-name list follows both the Bash 3.2 and Bash 5 manuals. On a clean Ubuntu 24.04 machine with Bash 5.2.21, Python 3.12.3 and Node.js 22.12.0, the full suite, including the property test against the real readers, passed 173 of 173.
 - **Other encodings** are unsupported. Input decoding uses UTF-8 only.
 - **Non-LF line endings** are outside the portable subset. CRLF is diagnosed per line and isolated CR rejects the file.
 - **Standard input** is unsupported. The argument `-` is treated as a file path.
