@@ -1,0 +1,6 @@
+SUBSTITUTION=$(touch pwned)
+BACKTICKS=`id`
+COMMAND=x touch M
+MARKUP=<script>alert(1)</script>
+COLOR=[31mred[0m
+BIDI=left‮right

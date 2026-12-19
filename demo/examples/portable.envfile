@@ -1,0 +1,4 @@
+# Shared application settings
+APP_ENV=production
+PORT=8080
+FEATURE_FLAG=

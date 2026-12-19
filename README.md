@@ -94,4 +94,14 @@ Claude Code agents drafted the specification, split the work into tickets, imple
 
 ## Demo
 
-TBD
+The [recorded replay](/demo/index.html) shows three sample inputs and the results captured from real CLI runs. Open the HTML directly in a browser. The page runs offline.
+
+Regenerate it from the repository root with the same environment as the CLI.
+
+```sh
+.venv/bin/python generate_demo.py
+```
+
+The page labels an uncommitted working tree with `+dirty` after the source commit. If a reader fails, the generator reports the reason and preserves the previous page.
+
+Public URL: added after deployment

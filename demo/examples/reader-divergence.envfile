@@ -1,0 +1,3 @@
+INLINE=a#b
+CRLF=enabled
+MESSAGE="first\nsecond"
