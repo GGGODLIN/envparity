@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>envparity · Recorded replay</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #192a32; background: #f4f7f5; }
+  body { margin: 0; }
+  main { max-width: 76rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+  h1 { margin: .3rem 0 1rem; font-size: clamp(1.7rem, 4vw, 2.7rem); line-height: 1.15; }
+  .project { margin: 0; color: #245b4a; font: 700 1rem ui-monospace, monospace; }
+  dl { display: flex; flex-wrap: wrap; gap: .8rem 2rem; margin: 1.4rem 0 2.2rem; }
+  dt { color: #435963; font-size: .85rem; }
+  dd { margin: .2rem 0 0; font: .9rem ui-monospace, monospace; }
+  article { margin: 1rem 0; padding: clamp(.9rem, 3vw, 1.6rem); border: 1px solid #ccd9d3; border-radius: .7rem; background: #fff; }
+  h2 { margin: 0; font: 700 1.1rem ui-monospace, monospace; overflow-wrap: anywhere; }
+  article p { margin: .5rem 0 1rem; }
+  .exit { display: inline-block; margin-inline-start: .35rem; padding: .18rem .5rem; border-radius: .3rem; background: #e8f2ec; }
+  .recording { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; }
+  h3 { font-size: .95rem; margin: .55rem 0; }
+  pre { margin: 0; padding: .9rem; border-radius: .4rem; background: #edf2f0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  code { font: .88rem/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  @media (max-width: 48rem) { .recording { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="project">envparity</p>
+    <h1 id="replay-title">Recorded replay — not executed in your browser</h1>
+    <p>The CLI compared three dotenv samples using real readers. Backslashes and invisible characters in the input are shown as escapes.</p>
+    <dl>
+      <div><dt>Generated</dt><dd id="generated">2026-12-19 UTC</dd></div>
+      <div><dt>Source commit</dt><dd id="commit">fb5a6e6</dd></div>
+      <div><dt>Bash</dt><dd id="version-bash">3.2.57(1)-release</dd></div>
+      <div><dt>Node.js</dt><dd id="version-node">24.22.1</dd></div>
+      <div><dt>python-dotenv</dt><dd id="version-python-dotenv">1.2.2</dd></div>
+    </dl>
+  </header>
+
+  <article aria-labelledby="name-portable.envfile">
+    <header>
+      <h2 id="name-portable.envfile">portable.envfile</h2>
+      <p>Portable assignments <span class="exit">Exit code <strong id="exit-portable.envfile">0</strong></span></p>
+    </header>
+    <div class="recording">
+      <section>
+        <h3>Input</h3>
+        <pre><code id="input-portable.envfile"># Shared application settings
+APP_ENV=production
+PORT=8080
+FEATURE_FLAG=
+</code></pre>
+      </section>
+      <section>
+        <h3>CLI stdout</h3>
+        <pre><code id="stdout-portable.envfile">bash: 已執行 (3.2.57(1)-release)
+node (util.parseEnv): 已執行 (24.22.1)
+python-dotenv: 已執行 (1.2.2)
+line 1 PORTABLE
+line 2
+APP_ENV PORTABLE production
+  bash: &#x27;production&#x27;
+  node: &#x27;production&#x27;
+  python-dotenv: &#x27;production&#x27;
+line 3
+PORT PORTABLE 8080
+  bash: &#x27;8080&#x27;
+  node: &#x27;8080&#x27;
+  python-dotenv: &#x27;8080&#x27;
+line 4
+FEATURE_FLAG PORTABLE&#32;
+  bash: &#x27;&#x27;
+  node: &#x27;&#x27;
+  python-dotenv: &#x27;&#x27;
+</code></pre>
+      </section>
+    </div>
+  </article>
+
+  <article aria-labelledby="name-reader-divergence.envfile">
+    <header>
+      <h2 id="name-reader-divergence.envfile">reader-divergence.envfile</h2>
+      <p>Readers return different values <span class="exit">Exit code <strong id="exit-reader-divergence.envfile">1</strong></span></p>
+    </header>
+    <div class="recording">
+      <section>
+        <h3>Input</h3>
+        <pre><code id="input-reader-divergence.envfile">INLINE=a#b
+CRLF=enabled\x0d
+MESSAGE=&quot;first\\nsecond&quot;
+</code></pre>
+      </section>
+      <section>
+        <h3>CLI stdout</h3>
+        <pre><code id="stdout-reader-divergence.envfile">bash: 已執行 (3.2.57(1)-release)
+node (util.parseEnv): 已執行 (24.22.1)
+python-dotenv: 已執行 (1.2.2)
+line 1, column 9 OUTSIDE_SUBSET INLINE: UNSAFE_VALUE_CHARACTER &#x27;#&#x27;
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27;#&#x27;）
+  node: &#x27;a&#x27;
+  python-dotenv: &#x27;a#b&#x27;
+line 2, column 13 OUTSIDE_SUBSET CRLF: CRLF
+  bash: 未執行：子集外（CRLF）
+  node: &#x27;enabled&#x27;
+  python-dotenv: &#x27;enabled&#x27;
+line 3, column 9 OUTSIDE_SUBSET MESSAGE: QUOTED_VALUE
+  bash: 未執行：子集外（QUOTED_VALUE）
+  node: &#x27;first\nsecond&#x27;
+  python-dotenv: &#x27;first\nsecond&#x27;
+</code></pre>
+      </section>
+    </div>
+  </article>
+
+  <article aria-labelledby="name-hostile.envfile">
+    <header>
+      <h2 id="name-hostile.envfile">hostile.envfile</h2>
+      <p>Hostile lines excluded from Bash <span class="exit">Exit code <strong id="exit-hostile.envfile">1</strong></span></p>
+    </header>
+    <div class="recording">
+      <section>
+        <h3>Input</h3>
+        <pre><code id="input-hostile.envfile">SUBSTITUTION=$(touch pwned)
+BACKTICKS=`id`
+COMMAND=x touch M
+MARKUP=&lt;script&gt;alert(1)&lt;/script&gt;
+COLOR=\x1b[31mred\x1b[0m
+BIDI=left\u202eright
+</code></pre>
+      </section>
+      <section>
+        <h3>CLI stdout</h3>
+        <pre><code id="stdout-hostile.envfile">bash: 已執行 (3.2.57(1)-release)
+node (util.parseEnv): 已執行 (24.22.1)
+python-dotenv: 已執行 (1.2.2)
+line 1, column 14 OUTSIDE_SUBSET SUBSTITUTION: UNSAFE_VALUE_CHARACTER &#x27;$&#x27;
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27;$&#x27;）
+  node: &#x27;$(touch pwned)&#x27;
+  python-dotenv: &#x27;$(touch pwned)&#x27;
+line 2, column 11 OUTSIDE_SUBSET BACKTICKS: UNSAFE_VALUE_CHARACTER &#x27;`&#x27;
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27;`&#x27;）
+  node: &#x27;id&#x27;
+  python-dotenv: &#x27;`id`&#x27;
+line 3, column 10 OUTSIDE_SUBSET COMMAND: UNSAFE_VALUE_CHARACTER &#x27; &#x27;
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27; &#x27;）
+  node: &#x27;x touch M&#x27;
+  python-dotenv: &#x27;x touch M&#x27;
+line 4, column 8 OUTSIDE_SUBSET MARKUP: UNSAFE_VALUE_CHARACTER &#x27;&lt;&#x27;
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27;&lt;&#x27;）
+  node: &#x27;&lt;script&gt;alert(1)&lt;/script&gt;&#x27;
+  python-dotenv: &#x27;&lt;script&gt;alert(1)&lt;/script&gt;&#x27;
+line 5, column 7 OUTSIDE_SUBSET COLOR: UNSAFE_VALUE_CHARACTER &#x27;\x1b&#x27;
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27;\x1b&#x27;）
+  node: &#x27;\x1b[31mred\x1b[0m&#x27;
+  python-dotenv: &#x27;\x1b[31mred\x1b[0m&#x27;
+line 6, column 10 OUTSIDE_SUBSET BIDI: UNSAFE_VALUE_CHARACTER &#x27;\u202E&#x27; (U+202E)
+  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER &#x27;\u202E&#x27; (U+202E)）
+  node: &#x27;left\u202eright&#x27;
+  python-dotenv: &#x27;left\u202eright&#x27;
+</code></pre>
+      </section>
+    </div>
+  </article>
+</main>
+</body>
+</html>
