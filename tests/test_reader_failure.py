@@ -81,7 +81,7 @@ def test_old_node_reports_its_release(tmp_path, isolated_path, release):
     result = observed_cli(tmp_path, isolated_path, label=f"old node {release}")
 
     assert result.returncode == 4
-    assert f"node (util.parseEnv): 版本不符 ({release})" in result.stdout.splitlines()
+    assert f"node (util.parseEnv): 未執行：版本不符 ({release})" in result.stdout.splitlines()
     assert_incomplete(result)
 
 

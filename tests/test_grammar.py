@@ -133,7 +133,7 @@ def test_reader_disagreement_on_assignment_inside_multiline_value(tmp_path):
     result = run_cli(tmp_path, b'A="first\nB=1\nlast"\nC=2\n')
     assert result.returncode == 1
     assert (
-        "line 2\nB READER_DISAGREES_ON_SUBSET\n"
+        "line 2\nB READER_DISAGREES_ON_SUBSET（讀值或鍵的存在狀態不同，可能受多行引號值影響）\n"
         "  bash: '1'\n  node: (missing)\n  python-dotenv: (missing)"
     ) in result.stdout
     assert "line 4\nC PORTABLE 2" in result.stdout

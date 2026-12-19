@@ -268,9 +268,31 @@ class CheckReport:
     exit_code: int
 
 
+def escape_text(text: str, quote: str = "") -> str:
+    if text.isprintable() and "\\" not in text and (not quote or quote not in text):
+        return text
+
+    escaped = []
+    for character in text:
+        if character in ("\\", quote):
+            escaped.append("\\" + character)
+        elif character in "\t\r":
+            escaped.append(f"\\x{ord(character):02x}")
+        elif not character.isprintable():
+            escaped.append(repr(character)[1:-1])
+        else:
+            escaped.append(character)
+    return "".join(escaped)
+
+
+def quote_text(text: str) -> str:
+    quote = '"' if "'" in text and '"' not in text else "'"
+    return f"{quote}{escape_text(text, quote)}{quote}"
+
+
 def describe_character(character: str) -> str:
     if character.isascii():
-        return ascii(character)
+        return quote_text(character)
     code = ord(character)
     escape = f"\\u{code:04X}" if code <= 0xFFFF else f"\\U{code:08X}"
     return f"'{escape}' (U+{code:04X})"
@@ -342,7 +364,7 @@ def collect_reader(read) -> ReaderReport:
     except FileNotFoundError:
         return ReaderReport("未執行：找不到")
     except ReaderVersionMismatch as error:
-        return ReaderReport(f"版本不符 ({error})")
+        return ReaderReport(f"未執行：版本不符 ({error})")
     except subprocess.TimeoutExpired:
         return ReaderReport("失敗 (逾時)")
     except subprocess.CalledProcessError as error:
@@ -464,14 +486,15 @@ def check(content: bytes, *, readers=None) -> CheckReport:
 def display_value(key: str | None, reader: ReaderReport) -> str:
     values = reader.values
     if values is None:
-        return reader.status
+        return escape_text(reader.status)
     if key is None:
         return "(no key)"
     if key not in values:
         return "(missing)"
-    if values[key] is None:
+    value = values[key]
+    if value is None:
         return "(no value)"
-    return repr(values[key])
+    return quote_text(value)
 
 
 def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
@@ -480,7 +503,7 @@ def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
         reason = first.reason
         for issue in additional:
             reason += f" / {issue.reason} (column {issue.column})"
-        key = f" {ascii(row.key)[1:-1]}" if row.key else ""
+        key = f" {escape_text(row.key)}" if row.key else ""
         print(f"line {row.number}, column {first.column} {row.status}{key}: {reason}")
         print(f"  bash: 未執行：子集外（{reason}）")
     else:
@@ -489,8 +512,12 @@ def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
             print(f"line {row.number} {status}")
             return
         print(f"line {row.number}")
-        suffix = f" {row.value}" if row.status == "PORTABLE" else ""
-        print(f"{row.key} {status}{suffix}")
+        suffix = ""
+        if row.value is not None:
+            suffix = f" {escape_text(row.value)}"
+        elif row.status == "READER_DISAGREES_ON_SUBSET":
+            suffix = "（讀值或鍵的存在狀態不同，可能受多行引號值影響）"
+        print(f"{escape_text(row.key)} {status}{suffix}")
         print(f"  bash: {display_value(row.key, readers['bash'])}")
     for name in ("node", "python-dotenv"):
         print(f"  {name}: {display_value(row.key, readers[name])}")
@@ -504,12 +531,12 @@ def main() -> int:
         report = check(read_input(path))
     except (InputRejected, OSError) as error:
         reason = error.strerror if isinstance(error, OSError) else str(error)
-        print(f"INPUT_REJECTED {path}: {reason}", file=sys.stderr)
+        print(f"INPUT_REJECTED {escape_text(path)}: {escape_text(reason)}", file=sys.stderr)
         return 3
 
     for name, reader in report.readers.items():
         label = "node (util.parseEnv)" if name == "node" else name
-        print(f"{label}: {reader.status}")
+        print(f"{label}: {escape_text(reader.status)}")
     if report.exit_code == 4:
         print("INCOMPLETE")
     if not report.lines:
