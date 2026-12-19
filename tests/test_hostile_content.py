@@ -166,7 +166,11 @@ def test_bash_startup_assignments_leave_bash_output_intact(tmp_path, marker):
         ) in result.stdout
         offset += len(f"{key}={value}\n".encode("utf-8"))
     for number, key, value in [(1, "BEFORE", "first"), (6, "AFTER", "last")]:
-        row = lines.index(f"line {number}")
+        # Node 22.12 drops AFTER after the bare `touch` line, so that row carries a position heading.
+        row = next(
+            index for index, line in enumerate(lines)
+            if line == f"line {number}" or line.startswith(f"line {number}, ")
+        )
         assert lines[row + 1].startswith(f"{key} ")
         assert lines[row + 2] == f"  bash: {value!r}"
 
