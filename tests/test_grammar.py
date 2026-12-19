@@ -1,0 +1,153 @@
+import json
+
+import pytest
+
+import envparity
+from test_reader_probe import ROOT, require_executable, run_cli
+
+
+RECEIPT = ROOT / "safe-characters.json"
+
+
+@pytest.fixture(autouse=True)
+def real_readers():
+    require_executable("bash")
+    require_executable("node")
+
+
+def test_safe_characters_match_the_real_reader_receipt():
+    assert RECEIPT.is_file(), "no character calibration receipt"
+    receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
+    readers = {"bash", "node", "python-dotenv"}
+    assert receipt["versions"].keys() == readers
+    assert all(receipt["versions"].values())
+    assert [entry["character"] for entry in receipt["characters"]] == [
+        chr(code) for code in range(0x21, 0x7F)
+    ]
+    for entry in receipt["characters"]:
+        character = entry["character"]
+        matches = []
+        for position, literal in zip(
+            ("start", "middle", "end"),
+            (character, f"a{character}b", f"ab{character}"),
+            strict=True,
+        ):
+            probe = entry["positions"][position]
+            assert probe.keys() == readers
+            matches.extend(outcome == {"value": literal} for outcome in probe.values())
+        assert entry["included"] == all(matches), character
+    admitted = {entry["character"] for entry in receipt["characters"] if entry["included"]}
+    assert admitted
+    assert set(envparity.SAFE_VALUE_CHARACTERS) == admitted
+
+
+def test_inline_hash_reports_reader_values_and_column(tmp_path):
+    result = run_cli(tmp_path, b"A=abc#123\n")
+    assert result.returncode == 1
+    assert "line 1, column 6 OUTSIDE_SUBSET A: UNSAFE_VALUE_CHARACTER '#'" in result.stdout
+    assert "  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER '#'）" in result.stdout
+    assert "  node: 'abc'\n  python-dotenv: 'abc#123'" in result.stdout
+
+
+def test_crlf_assignment_reports_the_cr_column(tmp_path):
+    result = run_cli(tmp_path, b"D=x\r\n")
+    assert result.returncode == 1
+    assert "line 1, column 4 OUTSIDE_SUBSET D: CRLF" in result.stdout
+    assert "  bash: 未執行：子集外（CRLF）" in result.stdout
+
+
+def test_bom_is_an_invalid_key_character(tmp_path):
+    result = run_cli(tmp_path, "\ufeffA=x\n".encode())
+    assert result.returncode == 1
+    assert "line 1, column 1 OUTSIDE_SUBSET \\ufeffA: INVALID_KEY_CHARACTER '\\uFEFF' (U+FEFF)" in result.stdout
+    assert "  node: 'x'\n  python-dotenv: 'x'" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "source,key,column,reason",
+    [
+        (b"export A=1\n", "A", 1, "EXPORT_PREFIX"),
+        (b"A='x'\n", "A", 3, "QUOTED_VALUE"),
+        (b'A="x"\n', "A", 3, "QUOTED_VALUE"),
+        (b"A =x\n", "A", 2, "WHITESPACE_BEFORE_EQUALS"),
+        (b"A= x\n", "A", 3, "WHITESPACE_AFTER_EQUALS"),
+        (b"K-1=v\n", "K-1", 2, "INVALID_KEY_CHARACTER '-'"),
+        (b"=v\n", "", 1, "EMPTY_KEY"),
+        (b"NAKED\n", "NAKED", 6, "MISSING_EQUALS"),
+        ("A=é\n".encode(), "A", 3, "UNSAFE_VALUE_CHARACTER '\\u00E9' (U+00E9)"),
+        (b" A=x\n", "A", 1, "INVALID_KEY_CHARACTER ' '"),
+        (b"A=x~+\n", "A", 4, "UNSAFE_VALUE_CHARACTER '~'"),
+    ],
+)
+def test_rejected_syntax_reports_its_reason_and_location(tmp_path, source, key, column, reason):
+    result = run_cli(tmp_path, source)
+    assert result.returncode == 1
+    subject = f" {key}" if key else ""
+    assert f"line 1, column {column} OUTSIDE_SUBSET{subject}: {reason}" in result.stdout
+    assert f"  bash: 未執行：子集外（{reason}）" in result.stdout
+    if not key:
+        assert "  node: (no key)\n  python-dotenv: (no key)" in result.stdout
+
+
+def test_both_duplicate_assignments_report_the_readers_final_value(tmp_path):
+    result = run_cli(tmp_path, b"KEY=x\nKEY=y\n")
+    assert result.returncode == 1
+    for number in (1, 2):
+        assert (
+            f"line {number}, column 1 OUTSIDE_SUBSET KEY: DUPLICATE_KEY\n"
+            "  bash: 未執行：子集外（DUPLICATE_KEY）\n"
+            "  node: 'y'\n  python-dotenv: 'y'"
+        ) in result.stdout
+
+
+@pytest.mark.parametrize("source", [b"\n", b"# NOTE=x", b"# NOTE=x\n\n"])
+def test_blank_and_comment_lines_are_portable_without_keys(tmp_path, source):
+    result = run_cli(tmp_path, source)
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.splitlines()[3:] == [
+        f"line {number} PORTABLE" for number in range(1, source.count(b"\n") + int(not source.endswith(b"\n")) + 1)
+    ]
+
+
+def test_portable_assignments_keep_original_line_numbers_and_empty_values(tmp_path):
+    result = run_cli(tmp_path, b"FIRST=one\nMID='a b'\nLAST=\nFINAL=with-dash\n")
+    assert result.returncode == 1
+    for number, key, value in [(1, "FIRST", "one"), (3, "LAST", ""), (4, "FINAL", "with-dash")]:
+        assert (
+            f"line {number}\n{key} PORTABLE {value}\n"
+            f"  bash: {value!r}\n  node: {value!r}\n  python-dotenv: {value!r}"
+        ) in result.stdout
+    assert "line 2, column 5 OUTSIDE_SUBSET MID: QUOTED_VALUE" in result.stdout
+
+
+def test_reader_disagreement_on_assignment_inside_multiline_value(tmp_path):
+    result = run_cli(tmp_path, b'A="first\nB=1\nlast"\nC=2\n')
+    assert result.returncode == 1
+    assert (
+        "line 2\nB READER_DISAGREES_ON_SUBSET\n"
+        "  bash: '1'\n  node: (missing)\n  python-dotenv: (missing)"
+    ) in result.stdout
+    assert "line 4\nC PORTABLE 2" in result.stdout
+
+
+@pytest.mark.parametrize("key", ["_", "RANDOM", "UID", "PATH", "BASH", "BASHOPTS", "BASH_ENV"])
+def test_shell_special_names_are_reported_without_sourcing(tmp_path, key):
+    result = run_cli(tmp_path, f"{key}=value\n".encode())
+    assert result.returncode == 1
+    assert f"line 1, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME" in result.stdout
+    assert "  bash: 未執行：子集外（SHELL_SPECIAL_NAME）" in result.stdout
+    assert "  node: 'value'\n  python-dotenv: 'value'" in result.stdout
+
+
+def test_empty_file_has_no_line_verdicts(tmp_path):
+    result = run_cli(tmp_path, b"")
+    assert result.returncode == 0
+    assert result.stdout.splitlines()[3:] == []
+
+
+def test_node_discards_proto_key(tmp_path):
+    result = run_cli(tmp_path, b"__proto__=x\n")
+    assert result.returncode == 1
+    assert "line 1, column 1 OUTSIDE_SUBSET __proto__: NODE_SPECIAL_NAME" in result.stdout
+    assert "  bash: 未執行：子集外（NODE_SPECIAL_NAME）" in result.stdout
+    assert "  node: (missing)\n  python-dotenv: 'x'" in result.stdout
