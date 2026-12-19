@@ -15,7 +15,7 @@ from envparity import check
 from test_reader_probe import ROOT, require_executable, require_python_dotenv, run_cli
 
 
-UNCONFIRMED = "符合子集，未經全部讀取端確認"
+UNCONFIRMED = "in subset, not confirmed by every reader"
 
 
 def write_executable(path, body):
@@ -70,7 +70,7 @@ def test_node_missing_from_path_leaves_assignments_unconfirmed(tmp_path, isolate
     (isolated_path / "bash").symlink_to(require_executable("bash"))
     result = observed_cli(tmp_path, isolated_path, label="node missing")
 
-    assert "node (util.parseEnv): 未執行：找不到" in result.stdout.splitlines()
+    assert "node (util.parseEnv): not run: not found" in result.stdout.splitlines()
     assert_incomplete(result)
 
 
@@ -81,7 +81,7 @@ def test_old_node_reports_its_release(tmp_path, isolated_path, release):
     result = observed_cli(tmp_path, isolated_path, label=f"old node {release}")
 
     assert result.returncode == 4
-    assert f"node (util.parseEnv): 未執行：版本不符 ({release})" in result.stdout.splitlines()
+    assert f"node (util.parseEnv): not run: unsupported version ({release})" in result.stdout.splitlines()
     assert_incomplete(result)
 
 
@@ -94,7 +94,7 @@ def test_invalid_node_output_is_a_reader_failure(tmp_path, isolated_path, output
     node_script(isolated_path, output=output)
     result = observed_cli(tmp_path, isolated_path, label="invalid node output")
 
-    assert "node (util.parseEnv): 失敗 (輸出無法解析)" in result.stdout.splitlines()
+    assert "node (util.parseEnv): failed (unparseable output)" in result.stdout.splitlines()
     assert_incomplete(result)
     assert "  node: (missing)" not in result.stdout
 
@@ -104,7 +104,7 @@ def test_invalid_bash_field_is_a_reader_failure(tmp_path, isolated_path):
     node_script(isolated_path)
     result = observed_cli(tmp_path, isolated_path, label="invalid Bash output")
 
-    assert "bash: 失敗 (輸出無法解析)" in result.stdout.splitlines()
+    assert "bash: failed (unparseable output)" in result.stdout.splitlines()
     assert_incomplete(result)
 
 
@@ -113,7 +113,7 @@ def test_nonzero_reader_exit_reports_its_exit_code(tmp_path, isolated_path):
     node_script(isolated_path, code=7)
     result = observed_cli(tmp_path, isolated_path, label="node exit 7")
 
-    assert "node (util.parseEnv): 失敗 (結束碼 7)" in result.stdout.splitlines()
+    assert "node (util.parseEnv): failed (exit code 7)" in result.stdout.splitlines()
     assert_incomplete(result)
 
 
@@ -125,7 +125,7 @@ def test_reader_failure_and_outside_subset_are_both_reported(tmp_path, isolated_
 
     assert result.returncode == 4
     assert "line 2, column 3 OUTSIDE_SUBSET B: QUOTED_VALUE" in result.stdout.splitlines()
-    assert "  node: 失敗 (結束碼 7)" in result.stdout.splitlines()
+    assert "  node: failed (exit code 7)" in result.stdout.splitlines()
     assert "  python-dotenv: 'x'" in result.stdout.splitlines()
     assert_incomplete(result)
 
@@ -233,43 +233,65 @@ def test_cli_reclaims_reader_group_and_directory(tmp_path, isolated_path, ending
         if ending == "timeout":
             assert 5 <= elapsed <= 6
             assert cli.returncode == 4
-            assert "bash: 失敗 (逾時)" in stdout.splitlines()
+            assert "bash: failed (timeout)" in stdout.splitlines()
             assert f"A {UNCONFIRMED}" in stdout.splitlines()
         elif ending == "success":
             assert cli.returncode == 0
             assert "A PORTABLE 1" in stdout.splitlines()
         elif ending == "failure":
             assert cli.returncode == 4
-            assert "bash: 失敗 (結束碼 7)" in stdout.splitlines()
+            assert "bash: failed (exit code 7)" in stdout.splitlines()
         else:
             assert cli.returncode == {"SIGINT": 130, "SIGTERM": 143}[ending]
-            assert f"INCOMPLETE: 收到 {ending}" in stderr.splitlines()
+            assert f"INCOMPLETE: received {ending}" in stderr.splitlines()
             assert "Traceback" not in stdout + stderr
 
 
-def test_readers_share_one_cli_deadline(tmp_path, isolated_path):
+def test_slow_readers_each_get_a_full_deadline(tmp_path, isolated_path):
+    require_python_dotenv()
+    write_executable(
+        isolated_path / "bash",
+        'import sys, time\ntime.sleep(3)\nsys.stdout.buffer.write(b"5.2.0\\0x\\0" + b"1\\0")\n',
+    )
+    write_executable(
+        isolated_path / "node",
+        "import sys, time\nif sys.argv[1] == '--version':\n    print('v22.0.0')\n"
+        'else:\n    time.sleep(3)\n    print(\'["22.0.0", {"A":"1"}]\')\n',
+    )
+
+    result = observed_cli(tmp_path, isolated_path, label="two slow readers")
+
+    assert result.returncode == 0, result.stdout
+    assert "A PORTABLE 1" in result.stdout.splitlines()
+
+
+def test_stalled_readers_start_and_finish_within_one_timeout_window(tmp_path, isolated_path):
+    require_python_dotenv()
     receipt = tmp_path / "reader-processes.json"
     tracked_bash(isolated_path, receipt, "timeout")
     launched = tmp_path / "node-started"
     write_executable(
         isolated_path / "node",
-        f"from pathlib import Path\nimport time\nPath({str(launched)!r}).touch()\ntime.sleep(30)\n",
+        f"from pathlib import Path\nimport os, time\nPath({str(launched)!r}).write_text(str(os.getpid()))\n"
+        "time.sleep(30)\n",
     )
 
     started = monotonic()
-    result = observed_cli(tmp_path, isolated_path, label="shared reader deadline")
+    result = observed_cli(tmp_path, isolated_path, label="two stalled readers")
     elapsed = monotonic() - started
 
-    assert_reclaimed("shared reader deadline", receipt)
+    assert_reclaimed("two stalled readers", receipt)
+    assert launched.is_file(), "Node was reported as timed out without starting"
+    assert not is_alive(int(launched.read_text()))
     assert_incomplete(result)
-    assert "bash: 失敗 (逾時)" in result.stdout.splitlines()
-    assert "node (util.parseEnv): 失敗 (逾時)" in result.stdout.splitlines()
-    assert "python-dotenv: 失敗 (逾時)" in result.stdout.splitlines()
-    assert not launched.exists()
-    assert elapsed < 6, f"shared reader deadline took {elapsed:.3f}s"
+    assert "bash: failed (timeout)" in result.stdout.splitlines()
+    assert "node (util.parseEnv): failed (timeout)" in result.stdout.splitlines()
+    assert "  python-dotenv: '1'" in result.stdout.splitlines()
+    assert elapsed <= 6, f"two stalled readers took {elapsed:.3f}s"
 
 
-def test_node_version_probe_counts_toward_shared_deadline(tmp_path, isolated_path):
+def test_node_version_probe_and_parse_share_only_nodes_deadline(tmp_path, isolated_path):
+    require_python_dotenv()
     write_executable(
         isolated_path / "bash",
         'import sys, time\ntime.sleep(2)\nsys.stdout.buffer.write(b"5.2.0\\0x\\0" + b"1\\0")\n',
@@ -289,10 +311,10 @@ def test_node_version_probe_counts_toward_shared_deadline(tmp_path, isolated_pat
 
     assert parsed.exists()
     assert_incomplete(result)
-    assert "bash: 已執行 (5.2.0)" in result.stdout.splitlines()
-    assert "node (util.parseEnv): 失敗 (逾時)" in result.stdout.splitlines()
-    assert "python-dotenv: 失敗 (逾時)" in result.stdout.splitlines()
-    assert elapsed < 6, f"version probe and parse took {elapsed:.3f}s"
+    assert "bash: ran (5.2.0)" in result.stdout.splitlines()
+    assert "node (util.parseEnv): failed (timeout)" in result.stdout.splitlines()
+    assert "  python-dotenv: '1'" in result.stdout.splitlines()
+    assert elapsed <= 6, f"version probe and parse took {elapsed:.3f}s"
 
 
 def test_cleanup_check_detects_a_leftover_child_and_directory(tmp_path, isolated_path):

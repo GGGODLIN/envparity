@@ -41,11 +41,11 @@ def run_report(tmp_path, source, *, bin_dir=None):
 def assert_report(result, versions, body, *, exit_code=1, node_status=None):
     bash, node, dotenv = versions
     if node_status is None:
-        node_status = f"已執行 ({node})"
+        node_status = f"ran ({node})"
     expected = (
-        f"bash: 已執行 ({bash})\n"
+        f"bash: ran ({bash})\n"
         f"node (util.parseEnv): {node_status}\n"
-        f"python-dotenv: 已執行 ({dotenv})\n"
+        f"python-dotenv: ran ({dotenv})\n"
         f"{body}"
     )
     assert result.returncode == exit_code
@@ -56,7 +56,7 @@ def assert_report(result, versions, body, *, exit_code=1, node_status=None):
 def outside_row(key, column, reason, node, dotenv):
     return (
         f"line 1, column {column} OUTSIDE_SUBSET {key}: {reason}\n"
-        f"  bash: 未執行：子集外（{reason}）\n"
+        f"  bash: not run: outside subset ({reason})\n"
         f"  node: {node}\n"
         f"  python-dotenv: {dotenv}\n"
     )
@@ -65,10 +65,13 @@ def outside_row(key, column, reason, node, dotenv):
 def test_newline_and_literal_backslash_n_have_distinct_rows(tmp_path, versions):
     newline = run_report(tmp_path, rb'F="a\nb"' + b"\n")
     literal = run_report(tmp_path, rb"F='a\nb'" + b"\n")
-    expected_newline = outside_row("F", 3, "QUOTED_VALUE", r"'a\nb'", r"'a\nb'")
+    hex_literal = run_report(tmp_path, rb"F='a\x0ab'" + b"\n")
+    expected_newline = outside_row("F", 3, "QUOTED_VALUE", r"'a\x0ab'", r"'a\x0ab'")
     expected_literal = outside_row("F", 3, "QUOTED_VALUE", r"'a\\nb'", r"'a\\nb'")
+    expected_hex_literal = outside_row("F", 3, "QUOTED_VALUE", r"'a\\x0ab'", r"'a\\x0ab'")
     assert_report(newline, versions, expected_newline)
     assert_report(literal, versions, expected_literal)
+    assert_report(hex_literal, versions, expected_hex_literal)
     with pytest.raises(AssertionError):
         assert_report(literal, versions, expected_newline)
 
@@ -100,6 +103,7 @@ def test_visible_unicode_value_is_preserved(tmp_path, versions):
         pytest.param("\u200b", r"\u200b", id="zero-width"),
         pytest.param("\u2028", r"\u2028", id="line-separator"),
         pytest.param("\u2029", r"\u2029", id="paragraph-separator"),
+        pytest.param("\U000e0001", r"\U000e0001", id="supplementary-control"),
     ],
 )
 def test_value_controls_are_escaped(tmp_path, versions, character, escape):
@@ -111,6 +115,7 @@ def test_value_controls_are_escaped(tmp_path, versions, character, escape):
     "character, key_escape, diagnostic",
     [
         pytest.param("\x1b[31m", r"\x1b[31m", r"'\x1b'", id="ansi"),
+        pytest.param("\u00ad", r"\xad", r"'\xad' (U+00AD)", id="soft-hyphen"),
         pytest.param("\u202e", r"\u202e", r"'\u202E' (U+202E)", id="bidi"),
     ],
 )
@@ -152,7 +157,7 @@ def test_unmatched_keys_are_reported_even_if_another_reader_fails(tmp_path):
     assert result.returncode == 4
     assert result.stderr == b""
     lines = result.stdout.decode("utf-8").splitlines()
-    assert lines[0] == "bash: 未執行：找不到"
+    assert lines[0] == "bash: not run: not found"
     assert "INCOMPLETE" in lines
     assert lines[-2:] == ["Reader keys not matched to a line", "  node: 'EXTRA' = 'unexpected'"]
 
@@ -184,7 +189,7 @@ def test_empty_and_reader_failure_have_distinct_statuses(tmp_path, bash_dotenv_v
     bin_dir.mkdir()
     (bin_dir / "bash").symlink_to(require_executable("bash"))
     source = b"__proto__=\n"
-    failed = "失敗 (結束碼 7)"
+    failed = "failed (exit code 7)"
     node_script(bin_dir, code=7)
     result = run_report(tmp_path, source, bin_dir=bin_dir)
     assert_report(result, stub_versions, "INCOMPLETE\n" + outside_row(
@@ -204,8 +209,8 @@ def test_empty_and_reader_failure_have_distinct_statuses(tmp_path, bash_dotenv_v
 @pytest.mark.parametrize(
     "release, reason",
     [
-        pytest.param(None, "未執行：找不到", id="missing"),
-        pytest.param("v20.11.1", "未執行：版本不符 (v20.11.1)", id="old"),
+        pytest.param(None, "not run: not found", id="missing"),
+        pytest.param("v20.11.1", "not run: unsupported version (v20.11.1)", id="old"),
     ],
 )
 def test_node_header_identifies_why_the_reader_did_not_run(tmp_path, bash_dotenv_versions, release, reason):
@@ -218,9 +223,9 @@ def test_node_header_identifies_why_the_reader_did_not_run(tmp_path, bash_dotenv
         node_script(bin_dir, release=release)
     result = run_report(tmp_path, b"A=1\n", bin_dir=bin_dir)
     expected = (
-        "INCOMPLETE\nline 1\nA 符合子集，未經全部讀取端確認\n"
+        "INCOMPLETE\nline 1\nA in subset, not confirmed by every reader\n"
         f"  bash: '1'\n  node: {reason}\n  python-dotenv: '1'\n"
     )
     assert_report(result, versions, expected, exit_code=4, node_status=reason)
     with pytest.raises(AssertionError):
-        assert_report(result, versions, expected, exit_code=4, node_status="已執行 (20.12.0)")
+        assert_report(result, versions, expected, exit_code=4, node_status="ran (20.12.0)")

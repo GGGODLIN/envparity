@@ -9,7 +9,7 @@ import pytest
 from test_reader_probe import ROOT, require_executable, require_node_parse_env, require_python_dotenv
 
 
-BASH_SKIPPED = "  bash: 未執行：子集外"
+BASH_SKIPPED = "  bash: not run: outside subset"
 ASSIGNMENT_COMMAND = "K=x {write}"
 
 
@@ -131,7 +131,7 @@ def test_node_options_is_read_as_data_without_starting_the_script(tmp_path, mark
     log_marker_result(result, marker)
     assert_marker_absent(marker)
     lines = result.stdout.splitlines()
-    assert lines[1].startswith("node (util.parseEnv): 已執行 (")
+    assert lines[1].startswith("node (util.parseEnv): ran (")
     if result.returncode == 0:
         assert f"NODE_OPTIONS PORTABLE {value}" in lines
     else:
@@ -163,11 +163,11 @@ def test_bash_startup_assignments_leave_bash_output_intact(tmp_path, marker):
     assert_marker_absent(path_marker)
     assert_outside_rows(result, 2, 3, 4, 5)
     lines = result.stdout.splitlines()
-    assert lines[0].startswith("bash: 已執行 (")
+    assert lines[0].startswith("bash: ran (")
     for number, (key, value) in enumerate(settings.items(), 2):
         assert (
             f"line {number}, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME\n"
-            f"{BASH_SKIPPED}（SHELL_SPECIAL_NAME）\n"
+            f"{BASH_SKIPPED} (SHELL_SPECIAL_NAME)\n"
             f"  node: {str(value)!r}\n  python-dotenv: {str(value)!r}"
         ) in result.stdout
     for number, key, value in [(1, "BEFORE", "first"), (6, "AFTER", "last")]:
@@ -184,7 +184,7 @@ def test_bash_special_variables_are_not_portable(tmp_path, key):
     assert_outside_rows(result, 1)
     assert (
         f"line 1, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME\n"
-        f"{BASH_SKIPPED}（SHELL_SPECIAL_NAME）\n"
+        f"{BASH_SKIPPED} (SHELL_SPECIAL_NAME)\n"
         "  node: 'literal'\n  python-dotenv: 'literal'"
     ) in result.stdout
 

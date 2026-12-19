@@ -73,9 +73,9 @@ def assert_rejected(observation, *details):
 def assert_readers_ran(result):
     assert result.returncode == 0, (result.stdout.splitlines()[:4], result.stderr)
     header = result.stdout.splitlines()[:3]
-    assert header[0].startswith("bash: 已執行 (")
-    assert header[1].startswith("node (util.parseEnv): 已執行 (")
-    assert header[2].startswith("python-dotenv: 已執行 (")
+    assert header[0].startswith("bash: ran (")
+    assert header[1].startswith("node (util.parseEnv): ran (")
+    assert header[2].startswith("python-dotenv: ran (")
 
 
 @pytest.mark.usefixtures("real_readers")
@@ -219,11 +219,11 @@ def test_fifo_without_a_writer_is_rejected_without_starting_readers(tmp_path, ob
         observation = observe_cli(path, timeout=1)
     finally:
         path.unlink()
-    assert_rejected(observation, str(path), "不是一般檔案")
+    assert_rejected(observation, str(path), "not a regular file")
 
 
 def test_device_is_rejected_without_starting_readers(observe_cli):
-    assert_rejected(observe_cli(os.devnull, timeout=1), os.devnull, "不是一般檔案")
+    assert_rejected(observe_cli(os.devnull, timeout=1), os.devnull, "not a regular file")
 
 
 def test_socket_is_rejected_without_starting_readers(tmp_path, observe_cli):
@@ -236,7 +236,7 @@ def test_socket_is_rejected_without_starting_readers(tmp_path, observe_cli):
         finally:
             os.chdir(previous)
         path = tmp_path / "socket"
-        assert_rejected(observe_cli(path, timeout=1), str(path), "不是一般檔案")
+        assert_rejected(observe_cli(path, timeout=1), str(path), "not a regular file")
 
 
 @pytest.mark.parametrize("args", [(), ("first", "second")], ids=["missing", "extra"])
@@ -257,5 +257,5 @@ def test_empty_file_reports_no_keys_after_three_successful_reads(tmp_path, obser
     result, _, _ = observe_cli(path)
 
     assert_readers_ran(result)
-    assert result.stdout.splitlines()[3:] == ["沒有任何鍵"]
+    assert result.stdout.splitlines()[3:] == ["no keys"]
     print(f"empty file exit={result.returncode}\n{result.stdout.rstrip()}")

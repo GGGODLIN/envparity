@@ -95,9 +95,9 @@ def test_one_assignment_is_portable_on_three_real_readers(tmp_path):
     result = run_cli(tmp_path, b"A=1\n")
 
     lines = result.stdout.splitlines()
-    assert f"bash: 已執行 ({bash_version})" in lines
-    assert f"node (util.parseEnv): 已執行 ({node_version})" in lines
-    assert f"python-dotenv: 已執行 ({dotenv_version})" in lines
+    assert f"bash: ran ({bash_version})" in lines
+    assert f"node (util.parseEnv): ran ({node_version})" in lines
+    assert f"python-dotenv: ran ({dotenv_version})" in lines
     assert "A PORTABLE 1" in lines
     assert result.returncode == 0, result.stderr
 
@@ -110,7 +110,7 @@ def test_ascii_io_environment_still_reports_in_utf8(tmp_path):
     result = run_cli(tmp_path, b"A=1\n", overrides={"PYTHONIOENCODING": "ascii"})
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    assert "bash: 已執行 (" in result.stdout
+    assert "bash: ran (" in result.stdout
     assert "A PORTABLE 1" in result.stdout.splitlines()
 
     missing = tmp_path / "缺少.envfile"
@@ -165,7 +165,7 @@ def test_node_treats_node_options_in_input_as_data(tmp_path):
 
     result = run_cli(tmp_path, b"NODE_OPTIONS=--require=/nonexistent-envparity-probe\n")
 
-    assert f"node (util.parseEnv): 已執行 ({node_version})" in result.stdout.splitlines()
+    assert f"node (util.parseEnv): ran ({node_version})" in result.stdout.splitlines()
 
 
 def test_project_python_minimum_satisfies_pinned_dependencies():

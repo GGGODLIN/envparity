@@ -62,12 +62,20 @@ class ReplayPage(HTMLParser):
             self.text[self.capture[1]] += data
 
 
-def run_generator(tmp_path, output, *, bin_dir=None):
-    env = {**os.environ, "TMPDIR": str(tmp_path)}
+def copy_source(root):
+    shutil.copytree(EXAMPLES, root / "demo" / "examples")
+    for path in (GENERATOR, ROOT / "envparity.py"):
+        shutil.copyfile(path, root / path.name)
+
+
+def run_generator(tmp_path, output, *, bin_dir=None, root=ROOT):
+    env = {**os.environ, "TMPDIR": str(tmp_path), "GIT_CEILING_DIRECTORIES": str(root.parent.resolve())}
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(name, None)
     if bin_dir is not None:
         env["PATH"] = str(bin_dir)
     return subprocess.run(
-        [sys.executable, str(GENERATOR), "--output", str(output)], cwd=tmp_path, env=env,
+        [sys.executable, str(root / GENERATOR.name), "--output", str(output)], cwd=tmp_path, env=env,
         capture_output=True, encoding="utf-8", timeout=30,
     )
 
@@ -82,9 +90,13 @@ def replay(tmp_path_factory):
         "python-dotenv": require_python_dotenv(),
     }
     work = tmp_path_factory.mktemp("visitor-replay")
-    output = work / "replay.html"
+    root = work / "source-archive"
+    copy_source(root)
+    output_dir = work / "output"
+    output_dir.mkdir()
+    output = output_dir / "replay.html"
     started = datetime.now(UTC).date()
-    result = run_generator(work, output)
+    result = run_generator(work, output, root=root)
     return result, output, versions, {started, datetime.now(UTC).date()}
 
 
@@ -96,17 +108,36 @@ def read_replay(replay):
     return raw, ReplayPage(raw)
 
 
-def test_replay_records_provenance_and_reader_versions(replay):
+def test_replay_records_unknown_provenance_and_reader_versions_without_git_metadata(replay):
     _, _, versions, dates = replay
     _, page = read_replay(replay)
     assert page.text["replay-title"] == REPLAY_TITLE
     assert any(page.text["generated"] == f"{date} UTC" for date in dates)
-    commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
-    dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
-    suffix = "+dirty" if dirty else ""
-    assert page.text["commit"] == commit + suffix
+    assert page.text["commit"] == "unknown (no git metadata)"
     for reader, version in versions.items():
         assert page.text[f"version-{reader}"] == version
+
+
+def test_dirty_git_worktree_is_labeled_dirty(tmp_path):
+    require_executable("bash")
+    require_node_parse_env()
+    require_python_dotenv()
+    git = require_executable("git")
+    root = tmp_path / "checkout"
+    copy_source(root)
+    # Keep the caller's global hooks and signing settings out of this throwaway repository.
+    options = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+               "-c", "user.name=envparity", "-c", "user.email=envparity@example.invalid"]
+    for args in (["init", "--quiet"], ["add", "."], ["commit", "--quiet", "-m", "sample"]):
+        subprocess.run([git, *options, *args], cwd=root, check=True, timeout=10)
+    commit = subprocess.check_output([git, "rev-parse", "--short", "HEAD"], cwd=root, text=True, timeout=5).strip()
+    (root / "notes.envfile").write_text("A=1\n", encoding="utf-8")
+    output = tmp_path / "replay.html"
+
+    result = run_generator(tmp_path, output, root=root)
+
+    assert result.returncode == 0, result.stderr or result.stdout
+    assert ReplayPage(output.read_bytes()).text["commit"] == f"{commit}+dirty"
 
 
 def test_replay_matches_direct_cli_for_every_sample(replay, tmp_path):
@@ -137,7 +168,7 @@ def test_replay_matches_direct_cli_for_every_sample(replay, tmp_path):
     divergence = report_text["reader-divergence.envfile"]
     assert "  node: 'a'\n  python-dotenv: 'a#b'\n" in divergence
     hostile = report_text["hostile.envfile"]
-    assert hostile.count("  bash: 未執行：子集外") == len((EXAMPLES / "hostile.envfile").read_bytes().splitlines())
+    assert hostile.count("  bash: not run: outside subset") == len((EXAMPLES / "hostile.envfile").read_bytes().splitlines())
     for path in (work, work.resolve(), tmp_path, ROOT, Path.home()):
         assert os.fsencode(path) not in raw, "local path leaked into replay HTML"
 
@@ -159,10 +190,10 @@ def test_replay_escapes_hostile_content_and_loads_no_resources(replay):
 
 @pytest.mark.parametrize(
     "mode,reason", [
-        ("old", "未執行：版本不符 (v20.11.1)"),
-        ("missing", "未執行：找不到"),
-        ("failed", "失敗 (結束碼 7)"),
-        ("timeout", "失敗 (逾時)"),
+        ("old", "not run: unsupported version (v20.11.1)"),
+        ("missing", "not run: not found"),
+        ("failed", "failed (exit code 7)"),
+        ("timeout", "failed (timeout)"),
     ],
 )
 def test_incomplete_replay_preserves_existing_page(tmp_path, mode, reason):
@@ -171,8 +202,7 @@ def test_incomplete_replay_preserves_existing_page(tmp_path, mode, reason):
     output.write_bytes(previous)
     tools = tmp_path / "bin"
     tools.mkdir()
-    for name in ("bash", "git"):
-        (tools / name).symlink_to(require_executable(name))
+    (tools / "bash").symlink_to(require_executable("bash"))
     if mode == "old":
         node_script(tools, release="v20.11.1")
     elif mode == "failed":
@@ -183,7 +213,9 @@ def test_incomplete_replay_preserves_existing_page(tmp_path, mode, reason):
             "    print('v20.12.0')\nelse:\n    time.sleep(15)\n",
         )
 
-    result = run_generator(tmp_path, output, bin_dir=tools)
+    root = tmp_path / "source-archive"
+    copy_source(root)
+    result = run_generator(tmp_path, output, bin_dir=tools, root=root)
 
     assert result.returncode != 0
     assert f"node (util.parseEnv): {reason}" in result.stderr
@@ -194,26 +226,14 @@ def test_incomplete_replay_preserves_existing_page(tmp_path, mode, reason):
 @pytest.fixture
 def copied_generator(tmp_path, replay):
     previous, _ = read_replay(replay)
-    root = tmp_path / "checkout"
-    examples = root / "demo" / "examples"
-    shutil.copytree(EXAMPLES, examples)
-    for path in (GENERATOR, ROOT / "envparity.py"):
-        shutil.copyfile(path, root / path.name)
+    root = tmp_path / "source-archive"
+    copy_source(root)
     output = tmp_path / "replay.html"
     output.write_bytes(previous)
-    git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
-    # Reuse the source commit metadata while keeping example changes in the copy.
-    env = {
-        **os.environ, "TMPDIR": str(tmp_path), "GIT_DIR": git_dir,
-        "GIT_WORK_TREE": str(root), "GIT_OPTIONAL_LOCKS": "0",
-    }
 
     def generate(name, content):
-        (examples / name).write_bytes(content)
-        result = subprocess.run(
-            [sys.executable, str(root / GENERATOR.name), "--output", str(output)],
-            cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=30,
-        )
+        (root / "demo" / "examples" / name).write_bytes(content)
+        result = run_generator(tmp_path, output, root=root)
         return result, output.read_bytes(), previous
 
     return generate

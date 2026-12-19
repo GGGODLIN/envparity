@@ -10,6 +10,27 @@ from test_grammar import RECEIPT
 from test_reader_probe import require_executable, require_node_parse_env, require_python_dotenv
 
 
+# Independent oracle input from the Bash 3.2 man page (Shell Variables)
+# and the GNU Bash 5 manual (Bourne Shell Variables and Bash Variables).
+EXCLUDED_KEYS = frozenset("""
+    _ auto_resume BASH BASH_ALIASES BASH_ARGC BASH_ARGV BASH_ARGV0 BASH_CMDS
+    BASH_COMMAND BASH_COMPAT BASH_ENV BASH_EXECUTION_STRING BASH_LINENO
+    BASH_LOADABLES_PATH BASH_MONOSECONDS BASH_REMATCH BASH_SOURCE BASH_SUBSHELL
+    BASH_TRAPSIG BASH_VERSINFO BASH_VERSION BASH_XTRACEFD BASHOPTS BASHPID
+    CDPATH CHILD_MAX COLUMNS COMP_CWORD COMP_KEY COMP_LINE COMP_POINT COMP_TYPE
+    COMP_WORDBREAKS COMP_WORDS COMPREPLY COPROC DIRSTACK EMACS ENV EPOCHREALTIME
+    EPOCHSECONDS EUID EXECIGNORE FCEDIT FIGNORE FUNCNAME FUNCNEST GLOBIGNORE
+    GLOBSORT GROUPS histchars HISTCMD HISTCONTROL HISTFILE HISTFILESIZE
+    HISTIGNORE HISTSIZE HISTTIMEFORMAT HOME HOSTFILE HOSTNAME HOSTTYPE IFS
+    IGNOREEOF INPUTRC INSIDE_EMACS LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES
+    LC_NUMERIC LC_TIME LINENO LINES MACHTYPE MAIL MAILCHECK MAILPATH MAPFILE
+    OLDPWD OPTARG OPTERR OPTIND OSTYPE PATH PIPESTATUS POSIXLY_CORRECT PPID
+    PROMPT_COMMAND PROMPT_DIRTRIM PS0 PS1 PS2 PS3 PS4 PWD RANDOM READLINE_ARGUMENT
+    READLINE_LINE READLINE_MARK READLINE_POINT REPLY SECONDS SHELL SHELLOPTS
+    SHLVL SRANDOM TIMEFORMAT TMOUT TMPDIR UID
+""".split()) | {"__proto__"}
+
+
 @lru_cache(maxsize=1)
 def calibrated_alphabet():
     receipt = json.loads(RECEIPT.read_text(encoding="utf-8"))
@@ -18,10 +39,11 @@ def calibrated_alphabet():
 
 @st.composite
 def subset_files(draw):
-    # Reserve a prefix outside the readers' special names while varying the suffix.
-    keys = st.from_regex(r"ENVPARITY_TEST_[A-Za-z_0-9]{0,14}", fullmatch=True)
+    keys = st.from_regex(r"[A-Za-z_][A-Za-z0-9_]{0,14}", fullmatch=True).filter(
+        lambda key: key not in EXCLUDED_KEYS,
+    )
     values = st.text(alphabet=calibrated_alphabet(), max_size=24)
-    comments = st.text(alphabet=string.ascii_letters + " =#é\t", max_size=24).map(lambda text: "#" + text)
+    comments = st.text(alphabet=string.ascii_letters + " #é\t", max_size=24).map(lambda text: "#" + text)
     line_count = draw(st.one_of(st.just(0), st.just(50), st.integers(1, 49)))
     line = st.one_of(st.just(""), comments, st.tuples(keys, values))
     rows = draw(st.lists(line, min_size=line_count, max_size=line_count))
@@ -68,6 +90,7 @@ def test_p1_portable_assignments_match_independent_real_reader_bytes():
     portable_keys = 0
     generated_keys = 0
     line_counts = set()
+    key_shapes = set()
 
     @settings(max_examples=50, deadline=None, derandomize=True)
     @given(subset_files())
@@ -87,12 +110,18 @@ def test_p1_portable_assignments_match_independent_real_reader_bytes():
         portable_keys += len(portable)
         generated_keys += len(assignments)
         line_counts.add(text.count("\n"))
+        for key in portable:
+            if len(key) == 1:
+                key_shapes.add("single-letter")
+            if key.startswith("_"):
+                key_shapes.add("leading underscore")
 
     verify()
     assert portable_keys > 0
+    assert key_shapes == {"single-letter", "leading underscore"}
     print(
         f"P1 examples={examples}, generated_keys={generated_keys}, PORTABLE_keys={portable_keys}, "
-        f"observed_line_range={min(line_counts)}–{max(line_counts)}"
+        f"observed_line_range={min(line_counts)}–{max(line_counts)}, key_shapes={sorted(key_shapes)}"
     )
 
 

@@ -48,7 +48,7 @@ def test_inline_hash_reports_reader_values_and_column(tmp_path):
     result = run_cli(tmp_path, b"A=abc#123\n")
     assert result.returncode == 1
     assert "line 1, column 6 OUTSIDE_SUBSET A: UNSAFE_VALUE_CHARACTER '#'" in result.stdout
-    assert "  bash: 未執行：子集外（UNSAFE_VALUE_CHARACTER '#'）" in result.stdout
+    assert "  bash: not run: outside subset (UNSAFE_VALUE_CHARACTER '#')" in result.stdout
     assert "  node: 'abc'\n  python-dotenv: 'abc#123'" in result.stdout
 
 
@@ -57,7 +57,7 @@ def test_crlf_assignment_reports_the_cr_column(tmp_path):
     result = run_cli(tmp_path, b"D=x\r\n")
     assert result.returncode == 1
     assert "line 1, column 4 OUTSIDE_SUBSET D: CRLF" in result.stdout
-    assert "  bash: 未執行：子集外（CRLF）" in result.stdout
+    assert "  bash: not run: outside subset (CRLF)" in result.stdout
 
 
 @pytest.mark.usefixtures("real_readers")
@@ -90,7 +90,7 @@ def test_rejected_syntax_reports_its_reason_and_location(tmp_path, source, key, 
     assert result.returncode == 1
     subject = f" {key}" if key else ""
     assert f"line 1, column {column} OUTSIDE_SUBSET{subject}: {reason}" in result.stdout
-    assert f"  bash: 未執行：子集外（{reason}）" in result.stdout
+    assert f"  bash: not run: outside subset ({reason})" in result.stdout
     if not key:
         assert "  node: (no key)\n  python-dotenv: (no key)" in result.stdout
 
@@ -106,7 +106,7 @@ def test_bare_key_counts_as_a_duplicate(tmp_path, source, bare_line):
         if number == bare_line:
             reason += " / MISSING_EQUALS (column 2)"
         assert f"line {number}, column 1 OUTSIDE_SUBSET A: {reason}" in lines
-        assert f"  bash: 未執行：子集外（{reason}）" in lines
+        assert f"  bash: not run: outside subset ({reason})" in lines
 
 
 @pytest.mark.usefixtures("real_readers")
@@ -116,19 +116,26 @@ def test_both_duplicate_assignments_report_the_readers_final_value(tmp_path):
     for number in (1, 2):
         assert (
             f"line {number}, column 1 OUTSIDE_SUBSET KEY: DUPLICATE_KEY\n"
-            "  bash: 未執行：子集外（DUPLICATE_KEY）\n"
+            "  bash: not run: outside subset (DUPLICATE_KEY)\n"
             "  node: 'y'\n  python-dotenv: 'y'"
         ) in result.stdout
 
 
 @pytest.mark.usefixtures("real_readers")
-@pytest.mark.parametrize("source", [b"\n", b"# NOTE=x", b"# NOTE=x\n\n"])
+@pytest.mark.parametrize("source", [b"\n", b"# NOTE", b"# NOTE\n\n"])
 def test_blank_and_comment_lines_are_portable_without_keys(tmp_path, source):
     result = run_cli(tmp_path, source)
     assert result.returncode == 0, result.stdout
     assert result.stdout.splitlines()[3:] == [
         f"line {number} PORTABLE" for number in range(1, source.count(b"\n") + int(not source.endswith(b"\n")) + 1)
     ]
+
+
+@pytest.mark.usefixtures("real_readers")
+def test_comment_with_equals_reports_the_separator_without_a_key(tmp_path):
+    result = run_cli(tmp_path, b"# NOTE=x\n")
+    assert "line 1, column 7 OUTSIDE_SUBSET: COMMENT_WITH_EQUALS" in result.stdout.splitlines()
+    assert result.returncode == 1
 
 
 @pytest.mark.usefixtures("real_readers")
@@ -160,7 +167,7 @@ def test_shell_special_names_are_reported_without_sourcing(tmp_path, key):
     result = run_cli(tmp_path, f"{key}=value\n".encode())
     assert result.returncode == 1
     assert f"line 1, column 1 OUTSIDE_SUBSET {key}: SHELL_SPECIAL_NAME" in result.stdout
-    assert "  bash: 未執行：子集外（SHELL_SPECIAL_NAME）" in result.stdout
+    assert "  bash: not run: outside subset (SHELL_SPECIAL_NAME)" in result.stdout
     assert "  node: 'value'\n  python-dotenv: 'value'" in result.stdout
 
 
@@ -181,5 +188,5 @@ def test_node_special_name_reports_the_installed_readers_value(tmp_path):
     result = run_cli(tmp_path, source)
     assert result.returncode == 1
     assert "line 1, column 1 OUTSIDE_SUBSET __proto__: NODE_SPECIAL_NAME" in result.stdout
-    assert "  bash: 未執行：子集外（NODE_SPECIAL_NAME）" in result.stdout
+    assert "  bash: not run: outside subset (NODE_SPECIAL_NAME)" in result.stdout
     assert f"  node: {expected}\n  python-dotenv: 'x'" in result.stdout

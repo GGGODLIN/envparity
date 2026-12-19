@@ -14,7 +14,7 @@ from test_reader_probe import ROOT, require_executable, require_node_parse_env, 
 HANDLED = "Handled cases"
 UNHANDLED = "Unhandled cases and known limitations"
 SPEC_CASE_NAMES = {
-    "Empty file", "Newline only", "Comment only", "UTF-8 BOM", "CRLF", "Isolated CR", "NUL byte",
+    "Empty file", "Newline only", "Comment only", "Comment with equals", "UTF-8 BOM", "CRLF", "Isolated CR", "NUL byte",
     "Invalid UTF-8", "Over 1 MiB", "Over 10,000 lines", "Missing path", "Directory path",
     "Line without equals", "Empty key", "Hyphenated key", "Whitespace around equals", "Duplicate key",
     "Export prefix", "Inline hash without whitespace", "Double-quoted backslash-n", "Single-quoted value",
@@ -141,9 +141,9 @@ def test_named_case_through_cli(tmp_path, case):
     else:
         assert not stderr
         bash, node, dotenv, *body = stdout.splitlines()
-        assert bash.startswith("bash: 已執行 (")
-        assert node.startswith("node (util.parseEnv): 已執行 (")
-        assert dotenv.startswith("python-dotenv: 已執行 (")
+        assert bash.startswith("bash: ran (")
+        assert node.startswith("node (util.parseEnv): ran (")
+        assert dotenv.startswith("python-dotenv: ran (")
         if case.exact_body:
             assert tuple(body) == case.expected, case.description
         else:

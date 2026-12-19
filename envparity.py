@@ -14,6 +14,7 @@ import tempfile
 from codecs import getincrementaldecoder
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic, sleep
@@ -144,7 +145,7 @@ def stop_reader_group(process: subprocess.Popen[bytes]) -> None:
             if sys.platform != "darwin":
                 raise
         if monotonic() >= deadline:
-            raise OSError("程序群組清理逾時")
+            raise OSError("reader process group cleanup timed out")
         sleep(0.01)
 
 
@@ -157,9 +158,6 @@ class _ReaderBudget:
         if self.deadline is None:
             self.deadline = monotonic() + self.timeout
         return self.deadline
-
-    def expired(self) -> bool:
-        return self.deadline is not None and monotonic() >= self.deadline
 
 
 def run_reader(
@@ -200,7 +198,7 @@ def run_reader(
         return output.read()
 
 
-def read_bash(text: str, keys: list[str], *, budget: _ReaderBudget | None = None) -> tuple[str, dict[str, str]]:
+def read_bash(text: str, keys: list[str]) -> tuple[str, dict[str, str]]:
     """Read assignments that the caller has already checked against the subset."""
     bash = find_executable("bash")
     directory = tempfile.TemporaryDirectory(prefix="envparity-")
@@ -212,7 +210,6 @@ def read_bash(text: str, keys: list[str], *, budget: _ReaderBudget | None = None
             [bash, "--noprofile", "--norc", "-c", BASH_READER, "envparity"],
             cwd=workdir,
             env={"PATH": str(workdir / "disabled-path")},
-            budget=budget,
         )
     finally:
         directory.cleanup()
@@ -242,10 +239,9 @@ def json_reader_result(
     return version, values
 
 
-def read_node(text: str, *, budget: _ReaderBudget | None = None) -> tuple[str, dict[str, str]]:
+def read_node(text: str) -> tuple[str, dict[str, str]]:
     node = find_executable("node")
-    if budget is None:
-        budget = _ReaderBudget()
+    budget = _ReaderBudget()
     release = run_reader([node, "--version"], budget=budget).decode("utf-8").strip()
     match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?", release, re.ASCII)
     if match is None:
@@ -263,8 +259,8 @@ def read_node(text: str, *, budget: _ReaderBudget | None = None) -> tuple[str, d
     return version, cast(dict[str, str], values)
 
 
-def read_python_dotenv(text: str, *, budget: _ReaderBudget | None = None) -> tuple[str, dict[str, str | None]]:
-    output = run_reader([sys.executable, "-I", "-c", DOTENV_READER], text=text, budget=budget)
+def read_python_dotenv(text: str) -> tuple[str, dict[str, str | None]]:
+    output = run_reader([sys.executable, "-I", "-c", DOTENV_READER], text=text)
     report = json.loads(output.decode("utf-8"))
     if report is None:
         raise FileNotFoundError("python-dotenv")
@@ -309,10 +305,14 @@ def escape_text(text: str, quote: str = "") -> str:
     for character in text:
         if character in ("\\", quote):
             escaped.append("\\" + character)
-        elif character in "\t\r":
-            escaped.append(f"\\x{ord(character):02x}")
         elif not character.isprintable():
-            escaped.append(repr(character)[1:-1])
+            code = ord(character)
+            if code <= 0xFF:
+                escaped.append(f"\\x{code:02x}")
+            elif code <= 0xFFFF:
+                escaped.append(f"\\u{code:04x}")
+            else:
+                escaped.append(f"\\U{code:08x}")
         else:
             escaped.append(character)
     return "".join(escaped)
@@ -327,6 +327,8 @@ def describe_character(character: str) -> str:
     if character.isascii():
         return quote_text(character)
     code = ord(character)
+    if code <= 0xFF and not character.isprintable():
+        return f"{quote_text(character)} (U+{code:04X})"
     escape = f"\\u{code:04X}" if code <= 0xFFFF else f"\\U{code:08X}"
     return f"'{escape}' (U+{code:04X})"
 
@@ -369,8 +371,12 @@ def classify_line(number: int, line: str, has_lf: bool) -> LineReport:
     content = line[:-1] if crlf else line
     issue = Diagnostic(len(line), "CRLF") if crlf else None
     if not content or content.startswith("#"):
-        if issue:
-            return LineReport(number, diagnostics=(issue,), status="OUTSIDE_SUBSET")
+        diagnostics = (issue,) if issue else ()
+        equals = content.find("=")
+        if equals >= 0:
+            diagnostics += (Diagnostic(equals + 1, "COMMENT_WITH_EQUALS"),)
+        if diagnostics:
+            return LineReport(number, diagnostics=diagnostics, status="OUTSIDE_SUBSET")
         return LineReport(number)
 
     raw_key, separator, value = content.partition("=")
@@ -391,25 +397,23 @@ def classify_line(number: int, line: str, has_lf: bool) -> LineReport:
     return LineReport(number, key, key_column)
 
 
-def collect_reader(read: Reader, *, budget: _ReaderBudget | None = None) -> ReaderReport:
+def collect_reader(read: Reader) -> ReaderReport:
     check_interrupted()
-    if budget is not None and budget.expired():
-        return ReaderReport("失敗 (逾時)")
     try:
         version, values = read()
     except FileNotFoundError:
-        return ReaderReport("未執行：找不到")
+        return ReaderReport("not run: not found")
     except ReaderVersionMismatch as error:
-        return ReaderReport(f"未執行：版本不符 ({error})")
+        return ReaderReport(f"not run: unsupported version ({error})")
     except subprocess.TimeoutExpired:
-        return ReaderReport("失敗 (逾時)")
+        return ReaderReport("failed (timeout)")
     except subprocess.CalledProcessError as error:
-        return ReaderReport(f"失敗 (結束碼 {error.returncode})")
+        return ReaderReport(f"failed (exit code {error.returncode})")
     except (ValueError, RecursionError):
-        return ReaderReport("失敗 (輸出無法解析)")
+        return ReaderReport("failed (unparseable output)")
     except OSError as error:
-        return ReaderReport(f"失敗 ({error.strerror or error})")
-    return ReaderReport(f"已執行 ({version})", values)
+        return ReaderReport(f"failed ({error.strerror or error})")
+    return ReaderReport(f"ran ({version})", values)
 
 
 class InputRejected(ValueError):
@@ -426,7 +430,7 @@ def _open_input(path: str) -> int:
         except OSError:
             raise error from None
         if not stat.S_ISREG(mode):
-            raise InputRejected(f"不是一般檔案 ({error.strerror})") from None
+            raise InputRejected(f"not a regular file ({error.strerror})") from None
         raise
 
 
@@ -437,7 +441,7 @@ def read_input(path: str) -> bytes:
         mode = os.fstat(descriptor).st_mode
         if not stat.S_ISREG(mode):
             reason = f" ({os.strerror(errno.EISDIR)})" if stat.S_ISDIR(mode) else ""
-            raise InputRejected(f"不是一般檔案{reason}")
+            raise InputRejected(f"not a regular file{reason}")
         # Read from the verified descriptor and consume at most one byte beyond the limit.
         while len(content) <= MAX_INPUT_BYTES:
             chunk = os.read(descriptor, MAX_INPUT_BYTES + 1 - len(content))
@@ -519,13 +523,18 @@ def _read_all(text: str, parts: list[str], lines: list[LineReport]) -> dict[str,
             assignments.append(parts[row.number - 1] + "\n")
             keys.append(row.key)
     bash_source = "".join(assignments)
-    budget = _ReaderBudget()
-    readers: list[tuple[str, Reader]] = [
-        ("bash", lambda: read_bash(bash_source, keys, budget=budget)),
-        ("node", lambda: read_node(text, budget=budget)),
-        ("python-dotenv", lambda: read_python_dotenv(text, budget=budget)),
-    ]
-    return {name: collect_reader(read, budget=budget) for name, read in readers}
+    return _collect_readers([
+        ("bash", lambda: read_bash(bash_source, keys)),
+        ("node", lambda: read_node(text)),
+        ("python-dotenv", lambda: read_python_dotenv(text)),
+    ])
+
+
+def _collect_readers(readers: Iterable[tuple[str, Reader]]) -> dict[str, ReaderReport]:
+    # Join every worker on interruption so its reader group and files are reclaimed.
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        pending = [(name, executor.submit(collect_reader, read)) for name, read in readers]
+        return {name: result.result() for name, result in pending}
 
 
 def _compare_readers(lines: list[LineReport], reader_reports: dict[str, ReaderReport]) -> CheckReport:
@@ -569,7 +578,7 @@ def check(content: bytes, *, readers: Iterable[tuple[str, Reader]] | None = None
     if readers is None:
         reader_reports = _read_all(text, parts, lines)
     else:
-        reader_reports = {name: collect_reader(read) for name, read in readers}
+        reader_reports = _collect_readers(readers)
     return _compare_readers(lines, reader_reports)
 
 
@@ -595,9 +604,9 @@ def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
             reason += f" / {issue.reason} (column {issue.column})"
         key = f" {escape_text(row.key)}" if row.key else ""
         print(f"line {row.number}, column {first.column} {row.status}{key}: {reason}")
-        print(f"  bash: 未執行：子集外（{reason}）")
+        print(f"  bash: not run: outside subset ({reason})")
     else:
-        status = "符合子集，未經全部讀取端確認" if row.status == "SUBSET_UNCONFIRMED" else row.status
+        status = "in subset, not confirmed by every reader" if row.status == "SUBSET_UNCONFIRMED" else row.status
         if row.key is None:
             print(f"line {row.number} {status}")
             return
@@ -626,7 +635,7 @@ def main() -> int:
     if report.exit_code == 4:
         print("INCOMPLETE")
     if not report.lines:
-        print("沒有任何鍵")
+        print("no keys")
     else:
         for row in report.lines:
             print_line(row, report.readers)
@@ -649,6 +658,6 @@ if __name__ == "__main__":
         check_interrupted()
     except ReaderInterrupted as error:
         signum = signal.Signals(error.args[0])
-        print(f"INCOMPLETE: 收到 {signum.name}", file=sys.stderr)
+        print(f"INCOMPLETE: received {signum.name}", file=sys.stderr)
         exit_code = 128 + signum
     raise SystemExit(exit_code)

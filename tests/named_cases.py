@@ -18,9 +18,14 @@ class NamedCase:
 
 
 CASES = (
-    NamedCase("Empty file", b"", 0, ("沒有任何鍵",), "A zero-byte file has no keys.", exact_body=True),
+    NamedCase("Empty file", b"", 0, ("no keys",), "A zero-byte file has no keys.", exact_body=True),
     NamedCase("Newline only", b"\n", 0, ("line 1 PORTABLE",), "A blank line has no key.", exact_body=True),
-    NamedCase("Comment only", b"# A=1\n", 0, ("line 1 PORTABLE",), "A comment has no key.", exact_body=True),
+    NamedCase("Comment only", b"# NOTE\n", 0, ("line 1 PORTABLE",), "A comment has no key.", exact_body=True),
+    NamedCase(
+        "Comment with equals", b"# NOTE=x\n", 1,
+        ("line 1, column 7 OUTSIDE_SUBSET: COMMENT_WITH_EQUALS",),
+        "An equals sign disqualifies the comment even if the installed data readers ignore it.",
+    ),
     NamedCase(
         "UTF-8 BOM", b"\xef\xbb\xbfA=1\n", 1,
         (r"line 1, column 1 OUTSIDE_SUBSET \ufeffA: INVALID_KEY_CHARACTER '\uFEFF' (U+FEFF)",),
@@ -28,7 +33,7 @@ CASES = (
     ),
     NamedCase(
         "CRLF", b"A=1\r\n", 1,
-        ("line 1, column 4 OUTSIDE_SUBSET A: CRLF", "  bash: 未執行：子集外（CRLF）"),
+        ("line 1, column 4 OUTSIDE_SUBSET A: CRLF", "  bash: not run: outside subset (CRLF)"),
         "CRLF is diagnosed at the CR and is excluded from bash input.",
     ),
     NamedCase(
@@ -52,7 +57,7 @@ CASES = (
         "A single key fills a legal 1 MiB file without exceeding Bash's argument size limit.", exact_body=True,
     ),
     NamedCase(
-        "Non-regular file", b"", 3, ("不是一般檔案",),
+        "Non-regular file", b"", 3, ("not a regular file",),
         "A FIFO without a writer is immediately rejected.", mode="fifo",
     ),
     NamedCase(
@@ -102,7 +107,7 @@ CASES = (
     ),
     NamedCase(
         "Export prefix", b"export A=1\n", 1,
-        ("line 1, column 1 OUTSIDE_SUBSET A: EXPORT_PREFIX", "  bash: 未執行：子集外（EXPORT_PREFIX）"),
+        ("line 1, column 1 OUTSIDE_SUBSET A: EXPORT_PREFIX", "  bash: not run: outside subset (EXPORT_PREFIX)"),
         "The export directive is outside the subset.",
     ),
     NamedCase(
@@ -113,7 +118,7 @@ CASES = (
     ),
     NamedCase(
         "Double-quoted backslash-n", rb'F="a\nb"' + b"\n", 1,
-        ("line 1, column 3 OUTSIDE_SUBSET F: QUOTED_VALUE", r"  node: 'a\nb'", r"  python-dotenv: 'a\nb'"),
+        ("line 1, column 3 OUTSIDE_SUBSET F: QUOTED_VALUE", r"  node: 'a\x0ab'", r"  python-dotenv: 'a\x0ab'"),
         "The data readers display the decoded newline as an escape.",
     ),
     NamedCase(
@@ -148,7 +153,7 @@ CASES = (
     ),
     NamedCase(
         "Rewrite suggestions", b'A="x"\n', 1,
-        ("line 1, column 3 OUTSIDE_SUBSET A: QUOTED_VALUE", "  bash: 未執行：子集外（QUOTED_VALUE）",
+        ("line 1, column 3 OUTSIDE_SUBSET A: QUOTED_VALUE", "  bash: not run: outside subset (QUOTED_VALUE)",
          "  node: 'x'", "  python-dotenv: 'x'"),
         "The report contains only the diagnostic and reader values, and the input stays intact.", exact_body=True,
     ),

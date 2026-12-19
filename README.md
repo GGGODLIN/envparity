@@ -5,7 +5,7 @@
 .venv/bin/python -m envparity path/to/file
 ```
 
-Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. Use stable Node.js releases. If Node.js is missing or unsupported, tests that require it are skipped with a reason. On Debian or Ubuntu, install the `python3-venv` package first; a fresh Ubuntu 24.04 image does not include it.
+Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. If `python3` is older than 3.11 (Ubuntu 22.04 ships 3.10), install Python 3.11 or newer with its venv module and run `PYTHON=python3.11 ./test.sh`. Use stable Node.js releases. If Node.js is missing or unsupported, tests that require it are skipped with a reason. On Debian or Ubuntu, install the `python3-venv` package first; a fresh Ubuntu 24.04 image does not include it.
 
 ## Precision
 
@@ -13,7 +13,7 @@ envparity is a dotenv checker for the Precision lane of the Code Olympics Winter
 
 ## Portable subset
 
-Input is UTF-8. The portable subset accepts blank lines, comments beginning with `#` in column 1, and plain `KEY=VALUE` assignments on LF lines. The final line can omit its LF. Keys match `[A-Za-z_][A-Za-z0-9_]*`. Assignments have no whitespace around `=`. Every occurrence of a repeated key is outside the subset, including a bare key without `=`. Bash special names and Node's `__proto__` are excluded.
+Input is UTF-8. The portable subset accepts blank lines, comments beginning with `#` in column 1 that contain no `=`, and plain `KEY=VALUE` assignments on LF lines. The final line can omit its LF. Keys match `[A-Za-z_][A-Za-z0-9_]*`. Assignments have no whitespace around `=`. Every occurrence of a repeated key is outside the subset, including a bare key without `=`. Bash special names and Node's `__proto__` are excluded.
 
 A value is empty or unquoted and composed only of these literal characters.
 
@@ -28,7 +28,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - Bash sources a temporary file containing only accepted plain assignments. A separate file supplies NUL-delimited key names, so even a maximum-size key does not become a command-line argument. Bash runs in a private temporary directory with profiles disabled and a disabled search path.
 - Node uses `util.parseEnv` on the original file content. The file reaches Node as data after startup, so an assignment such as `NODE_OPTIONS=...` stays data. The CLI does not use `--env-file`.
 - python-dotenv also parses the original content. All three reader processes start with fresh environments. Bash receives a controlled `PATH` that points to a nonexistent directory.
-- The report shows each reader's version or the reason for failure. A missing, unsupported, timed-out, or broken reader makes the comparison `INCOMPLETE`. A line that fits the grammar needs all three reader results before it can be marked `PORTABLE`. All reader processes, including Node's version probe, share one five-second deadline from the first reader launch.
+- The report shows each reader's version or the reason for failure. A missing, unsupported, timed-out, or broken reader makes the comparison `INCOMPLETE`. A line that fits the grammar needs all three reader results before it can be marked `PORTABLE`. The readers run concurrently with a five-second deadline per reader. Node's version probe and parse share Node's deadline.
 - Inputs over 1 MiB or 10,000 lines, non-regular files, and files containing invalid UTF-8, NUL, or an isolated CR are rejected before comparison. For input-byte errors the diagnostic includes the line, column, and byte offset.
 
 ## Exit codes
@@ -54,6 +54,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - **Empty file** reports zero keys after all three readers succeed.
 - **Newline only** is a portable blank line.
 - **Comment only** is a portable comment without a key.
+- **Comment with equals** is outside the portable subset. Node.js 22.12.0 reads `# NOTE=x` as the key `# NOTE`.
 - **UTF-8 BOM** is diagnosed at the first key character.
 - **CRLF** marks the line outside the portable subset.
 - **Isolated CR** rejects the file and identifies the byte.
@@ -83,8 +84,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - **Multiline quoted value** can cause a plain assignment on the next line to be labeled `READER_DISAGREES_ON_SUBSET`. Node and python-dotenv read that line as part of the preceding quoted value, while Bash receives only the lines that qualify as plain assignments.
 - **Non-ASCII value** is outside the subset. The tool decodes valid UTF-8 but gives no portability verdict for these values.
 - **Rewrite suggestions** are outside scope. The CLI diagnoses the file and leaves it untouched.
-- **Bash 5.x runtime** was not used for the character calibration, which ran with Bash 3.2.57 on macOS. The special-name list follows both the Bash 3.2 and Bash 5 manuals. On a clean Ubuntu 24.04 machine with Bash 5.2.21, Python 3.12.3 and Node.js 22.12.0, the full suite, including the property test against the real readers, passed 173 of 173.
-- **Other encodings** are unsupported. Input decoding uses UTF-8 only.
+- **Bash 5.x runtime** was not used for the character calibration, which ran with Bash 3.2.57 on macOS. The special-name list follows both the Bash 3.2 and Bash 5 manuals.- **Other encodings** are unsupported. Input decoding uses UTF-8 only.
 - **Non-LF line endings** are outside the portable subset. CRLF is diagnosed per line and isolated CR rejects the file.
 - **Standard input** is unsupported. The argument `-` is treated as a file path.
 - **Windows** is outside the supported platform scope.
@@ -92,7 +92,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 
 ## AI tools
 
-Claude Code agents drafted the specification, split the work into tickets, implemented the tool and tests, and reviewed the changes. Independent agents also ran blind checks. A human chose the project scope and time budget.
+A human chose the contest lane (Precision), the time budget, and the recorded replay page. Claude Code agents running in an unattended auto mode did the rest: they picked the project idea and narrowed its scope after an ideation round across several models, drafted the specification, split it into tickets, implemented the tool and tests, and reviewed the changes. Independent agents ran blind checks against the specification, and GPT and Gemini models voted blind on the implementation choices the specification left open. The human has not yet confirmed the choice of project idea.
 
 ## Demo
 
@@ -104,6 +104,6 @@ Regenerate it from the repository root with the same environment as the CLI.
 .venv/bin/python generate_demo.py
 ```
 
-The page labels an uncommitted working tree with `+dirty` after the source commit. If a reader fails, the generator reports the reason and preserves the previous page.
+The generator records the source commit from a clean Git worktree. From a source archive it records `unknown (no git metadata)`. If the worktree has uncommitted changes or a reader fails, the generator reports the reason and preserves the previous page.
 
 Public URL: added after deployment

@@ -70,7 +70,7 @@ def has_reader_difference(_source: str, lines: list[str]) -> bool:
 def has_bash_exclusion(source: str, lines: list[str]) -> bool:
     source_lines = source.split("\n")
     for heading, bash_row in zip(lines, lines[1:]):
-        if not bash_row.startswith("  bash: 未執行：子集外（"):
+        if not bash_row.startswith("  bash: not run: outside subset ("):
             continue
         match = re.match(r"line ([0-9]+), column [0-9]+ OUTSIDE_SUBSET\b", heading)
         if match and any(token in source_lines[int(match[1]) - 1] for token in ("$(", "`", ";", "|", "&", "<", ">")):
@@ -88,6 +88,15 @@ SAMPLES = (
 
 
 def current_commit() -> str:
+    # A downloaded source archive has no Git metadata; label the page instead of failing the run.
+    try:
+        inside = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"], cwd=ROOT, capture_output=True, text=True,
+        )
+    except FileNotFoundError:
+        return "unknown (git not found)"
+    if inside.returncode or inside.stdout.strip() != "true":
+        return "unknown (no git metadata)"
     commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
     dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
     return commit + ("+dirty" if dirty else "")
@@ -122,7 +131,7 @@ def record_samples() -> tuple[list[Recording], dict[str, str]]:
             raise ReplayError(f"{claim}\nenvparity exited with code {result.returncode}\n{detail}".rstrip())
 
         for (reader, _, cli_label), header in zip(READERS, headers, strict=True):
-            prefix = f"{cli_label}: 已執行 ("
+            prefix = f"{cli_label}: ran ("
             if not header.startswith(prefix) or not header.endswith(")"):
                 raise ReplayError(f"{name}: no successful {cli_label} header: {header}")
             version = header[len(prefix):-1]
