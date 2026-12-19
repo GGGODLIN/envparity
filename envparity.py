@@ -39,6 +39,8 @@ SHELL_SPECIAL_NAMES = frozenset("""
     TMOUT TMPDIR UID _ auto_resume histchars
 """.split())
 READER_TIMEOUT = 5
+MAX_INPUT_BYTES = 1024 * 1024
+MAX_INPUT_LINES = 10_000
 
 BASH_READER = r"""
 printf '%s\0' "$BASH_VERSION"
@@ -245,9 +247,58 @@ def collect_reader(read) -> ReaderReport:
     return ReaderReport(f"已執行 ({version})", values)
 
 
+class InputRejected(ValueError):
+    pass
+
+
+def read_input(path: str) -> bytes:
+    content = bytearray()
+    # Disable read-ahead so we consume at most one byte beyond the limit.
+    with open(path, "rb", buffering=0) as source:
+        while len(content) <= MAX_INPUT_BYTES:
+            chunk = source.read(MAX_INPUT_BYTES + 1 - len(content))
+            if not chunk:
+                return bytes(content)
+            content.extend(chunk)
+    raise InputRejected(
+        f"file exceeds {MAX_INPUT_BYTES:,} bytes (limit {MAX_INPUT_BYTES:,} bytes), "
+        f"byte offset {MAX_INPUT_BYTES} (0-based)"
+    )
+
+
+def invalid_byte_error(content: bytes, offset: int, reason: str) -> InputRejected:
+    prefix = content[:offset].decode("utf-8")
+    line = prefix.count("\n") + 1
+    column = len(prefix.rpartition("\n")[2]) + 1
+    return InputRejected(f"{reason} at line {line}, column {column}, byte offset {offset} (0-based)")
+
+
+def decode_input(content: bytes) -> str:
+    forbidden = re.search(rb"\x00|\r(?!\n)", content)
+    end = forbidden.start() if forbidden else len(content)
+    # Decoding the prefix first reports any earlier UTF-8 error before the forbidden byte.
+    try:
+        text = content[:end].decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise invalid_byte_error(content, error.start, "invalid UTF-8") from None
+    if forbidden:
+        reason = "NUL byte" if forbidden[0] == b"\0" else "isolated CR (expected LF after CR)"
+        raise invalid_byte_error(content, end, reason)
+    return text
+
+
 def check(content: bytes) -> CheckReport:
-    text = content.decode("utf-8")
+    text = decode_input(content)
     parts = text.split("\n")
+    line_count = len(parts) if parts[-1] else len(parts) - 1
+    if line_count > MAX_INPUT_LINES:
+        start = sum(len(line) + 1 for line in parts[:MAX_INPUT_LINES])
+        offset = len(text[:start].encode("utf-8"))
+        raise InputRejected(
+            f"{line_count:,} lines (limit {MAX_INPUT_LINES:,} lines), "
+            f"line {MAX_INPUT_LINES + 1}, column 1, byte offset {offset} (0-based)"
+        )
+
     lines = [classify_line(number, line, True) for number, line in enumerate(parts[:-1], 1)]
     if parts[-1]:
         lines.append(classify_line(len(parts), parts[-1], False))
@@ -324,13 +375,22 @@ def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("file", type=Path)
-    report = check(parser.parse_args().file.read_bytes())
+    parser.add_argument("file")
+    path = parser.parse_args().file
+    try:
+        report = check(read_input(path))
+    except (InputRejected, OSError) as error:
+        reason = error.strerror if isinstance(error, OSError) else str(error)
+        print(f"INPUT_REJECTED {path}: {reason}", file=sys.stderr)
+        return 3
+
     for name, reader in report.readers.items():
         label = "node (util.parseEnv)" if name == "node" else name
         print(f"{label}: {reader.status}")
     if report.exit_code == 4:
         print("INCOMPLETE")
+    elif not report.lines:
+        print("沒有任何鍵")
     else:
         for row in report.lines:
             print_line(row, report.readers)
