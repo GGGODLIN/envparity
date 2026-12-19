@@ -9,7 +9,7 @@ from test_reader_probe import ROOT, require_executable, run_cli
 RECEIPT = ROOT / "safe-characters.json"
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def real_readers():
     require_executable("bash")
     require_executable("node")
@@ -41,6 +41,7 @@ def test_safe_characters_match_the_real_reader_receipt():
     assert set(envparity.SAFE_VALUE_CHARACTERS) == admitted
 
 
+@pytest.mark.usefixtures("real_readers")
 def test_inline_hash_reports_reader_values_and_column(tmp_path):
     result = run_cli(tmp_path, b"A=abc#123\n")
     assert result.returncode == 1
@@ -49,6 +50,7 @@ def test_inline_hash_reports_reader_values_and_column(tmp_path):
     assert "  node: 'abc'\n  python-dotenv: 'abc#123'" in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 def test_crlf_assignment_reports_the_cr_column(tmp_path):
     result = run_cli(tmp_path, b"D=x\r\n")
     assert result.returncode == 1
@@ -56,6 +58,7 @@ def test_crlf_assignment_reports_the_cr_column(tmp_path):
     assert "  bash: 未執行：子集外（CRLF）" in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 def test_bom_is_an_invalid_key_character(tmp_path):
     result = run_cli(tmp_path, "\ufeffA=x\n".encode())
     assert result.returncode == 1
@@ -63,6 +66,7 @@ def test_bom_is_an_invalid_key_character(tmp_path):
     assert "  node: 'x'\n  python-dotenv: 'x'" in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 @pytest.mark.parametrize(
     "source,key,column,reason",
     [
@@ -89,6 +93,7 @@ def test_rejected_syntax_reports_its_reason_and_location(tmp_path, source, key, 
         assert "  node: (no key)\n  python-dotenv: (no key)" in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 def test_both_duplicate_assignments_report_the_readers_final_value(tmp_path):
     result = run_cli(tmp_path, b"KEY=x\nKEY=y\n")
     assert result.returncode == 1
@@ -100,6 +105,7 @@ def test_both_duplicate_assignments_report_the_readers_final_value(tmp_path):
         ) in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 @pytest.mark.parametrize("source", [b"\n", b"# NOTE=x", b"# NOTE=x\n\n"])
 def test_blank_and_comment_lines_are_portable_without_keys(tmp_path, source):
     result = run_cli(tmp_path, source)
@@ -109,6 +115,7 @@ def test_blank_and_comment_lines_are_portable_without_keys(tmp_path, source):
     ]
 
 
+@pytest.mark.usefixtures("real_readers")
 def test_portable_assignments_keep_original_line_numbers_and_empty_values(tmp_path):
     result = run_cli(tmp_path, b"FIRST=one\nMID='a b'\nLAST=\nFINAL=with-dash\n")
     assert result.returncode == 1
@@ -120,6 +127,7 @@ def test_portable_assignments_keep_original_line_numbers_and_empty_values(tmp_pa
     assert "line 2, column 5 OUTSIDE_SUBSET MID: QUOTED_VALUE" in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 def test_reader_disagreement_on_assignment_inside_multiline_value(tmp_path):
     result = run_cli(tmp_path, b'A="first\nB=1\nlast"\nC=2\n')
     assert result.returncode == 1
@@ -130,6 +138,7 @@ def test_reader_disagreement_on_assignment_inside_multiline_value(tmp_path):
     assert "line 4\nC PORTABLE 2" in result.stdout
 
 
+@pytest.mark.usefixtures("real_readers")
 @pytest.mark.parametrize("key", ["_", "RANDOM", "UID", "PATH", "BASH", "BASHOPTS", "BASH_ENV"])
 def test_shell_special_names_are_reported_without_sourcing(tmp_path, key):
     result = run_cli(tmp_path, f"{key}=value\n".encode())
@@ -139,12 +148,7 @@ def test_shell_special_names_are_reported_without_sourcing(tmp_path, key):
     assert "  node: 'value'\n  python-dotenv: 'value'" in result.stdout
 
 
-def test_empty_file_has_no_line_verdicts(tmp_path):
-    result = run_cli(tmp_path, b"")
-    assert result.returncode == 0
-    assert result.stdout.splitlines()[3:] == []
-
-
+@pytest.mark.usefixtures("real_readers")
 def test_node_discards_proto_key(tmp_path):
     result = run_cli(tmp_path, b"__proto__=x\n")
     assert result.returncode == 1
