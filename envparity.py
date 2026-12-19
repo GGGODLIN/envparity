@@ -1,19 +1,24 @@
 """Compare dotenv values across three real readers."""
 
 import argparse
+import errno
 import json
 import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 from codecs import getincrementaldecoder
 from collections import Counter
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic, sleep
+from types import FrameType
+from typing import TypeAlias, cast
 
 
 KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -49,10 +54,9 @@ MAX_INPUT_LINES = 10_000
 BASH_READER = r"""
 printf '%s\0' "$BASH_VERSION"
 source ./input.envfile || exit 1
-while (( $# )); do
-    printf '%s\0' "${!1+x}" "${!1}"
-    shift
-done
+while IFS= read -r -d '' REPLY; do
+    printf '%s\0' "${!REPLY+x}" "${!REPLY}"
+done < ./keys
 """
 
 NODE_READER = """
@@ -95,27 +99,30 @@ class ReaderVersionMismatch(ValueError):
     pass
 
 
-_interrupt_signal = None
+ReaderValues: TypeAlias = Mapping[str, str | None]
+Reader: TypeAlias = Callable[[], tuple[str, ReaderValues]]
+
+_interrupt_signal: int | None = None
 
 
-def note_interrupt(signum, _frame):
+def note_interrupt(signum: int, _frame: FrameType | None) -> None:
     # Defer unwinding so a signal cannot interrupt Popen or group cleanup.
     global _interrupt_signal
     if _interrupt_signal is None:
         _interrupt_signal = signum
 
 
-def check_interrupted():
+def check_interrupted() -> None:
     if _interrupt_signal is not None:
         raise ReaderInterrupted(_interrupt_signal)
 
 
-def reader_has_exited(process):
+def reader_has_exited(process: subprocess.Popen[bytes]) -> bool:
     # Keep the leader's PID reserved until we have signalled its group.
     return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
 
-def stop_reader_group(process):
+def stop_reader_group(process: subprocess.Popen[bytes]) -> None:
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except ProcessLookupError:
@@ -141,13 +148,36 @@ def stop_reader_group(process):
         sleep(0.01)
 
 
-def run_reader(command, *, text="", cwd=None, env=None, timeout=READER_TIMEOUT) -> bytes:
+@dataclass
+class _ReaderBudget:
+    timeout: float = READER_TIMEOUT
+    deadline: float | None = None
+
+    def start(self) -> float:
+        if self.deadline is None:
+            self.deadline = monotonic() + self.timeout
+        return self.deadline
+
+    def expired(self) -> bool:
+        return self.deadline is not None and monotonic() >= self.deadline
+
+
+def run_reader(
+    command: Sequence[str], *, text: str = "", cwd: str | Path | None = None,
+    env: Mapping[str, str] | None = None, timeout: float = READER_TIMEOUT,
+    budget: _ReaderBudget | None = None,
+) -> bytes:
     check_interrupted()
-    deadline = monotonic() + timeout
+    if budget is None:
+        budget = _ReaderBudget(timeout)
     # A descendant can inherit stdout or stdin past the leader's exit.
     with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as output:
         source.write(text.encode("utf-8"))
         source.seek(0)
+        check_interrupted()
+        deadline = budget.start()
+        if monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(command, budget.timeout)
         with subprocess.Popen(
             command, stdin=source, stdout=output, stderr=subprocess.DEVNULL,
             cwd=cwd, env={} if env is None else env, start_new_session=True,
@@ -157,7 +187,7 @@ def run_reader(command, *, text="", cwd=None, env=None, timeout=READER_TIMEOUT) 
                     check_interrupted()
                     remaining = deadline - monotonic()
                     if remaining <= 0:
-                        raise subprocess.TimeoutExpired(command, timeout)
+                        raise subprocess.TimeoutExpired(command, budget.timeout)
                     if reader_has_exited(process):
                         break
                     sleep(min(0.01, remaining))
@@ -170,17 +200,19 @@ def run_reader(command, *, text="", cwd=None, env=None, timeout=READER_TIMEOUT) 
         return output.read()
 
 
-def read_bash(text: str, keys: list[str]) -> tuple[str, dict[str, str]]:
+def read_bash(text: str, keys: list[str], *, budget: _ReaderBudget | None = None) -> tuple[str, dict[str, str]]:
     """Read assignments that the caller has already checked against the subset."""
     bash = find_executable("bash")
     directory = tempfile.TemporaryDirectory(prefix="envparity-")
     try:
         workdir = Path(directory.name).resolve()
         (workdir / "input.envfile").write_bytes(text.encode("utf-8"))
+        (workdir / "keys").write_bytes(b"".join(key.encode("utf-8") + b"\0" for key in keys))
         output = run_reader(
-            [bash, "--noprofile", "--norc", "-c", BASH_READER, "envparity", *keys],
+            [bash, "--noprofile", "--norc", "-c", BASH_READER, "envparity"],
             cwd=workdir,
             env={"PATH": str(workdir / "disabled-path")},
+            budget=budget,
         )
     finally:
         directory.cleanup()
@@ -197,7 +229,9 @@ def read_bash(text: str, keys: list[str]) -> tuple[str, dict[str, str]]:
     return version, values
 
 
-def json_reader_result(report, value_types):
+def json_reader_result(
+    report: object, value_types: type | tuple[type, ...],
+) -> tuple[str, dict[str, str | None]]:
     if not isinstance(report, list) or len(report) != 2:
         raise ValueError("invalid JSON reader output")
     version, values = report
@@ -208,31 +242,29 @@ def json_reader_result(report, value_types):
     return version, values
 
 
-def read_node(text: str) -> tuple[str, dict[str, str]]:
+def read_node(text: str, *, budget: _ReaderBudget | None = None) -> tuple[str, dict[str, str]]:
     node = find_executable("node")
-    deadline = monotonic() + READER_TIMEOUT
-    release = run_reader([node, "--version"]).decode("utf-8").strip()
+    if budget is None:
+        budget = _ReaderBudget()
+    release = run_reader([node, "--version"], budget=budget).decode("utf-8").strip()
     match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?", release, re.ASCII)
     if match is None:
         raise ValueError("invalid Node release")
     version_number = tuple(map(int, match.groups()[:3]))
     minimum = (21, 7, 0) if version_number[0] == 21 else (20, 12, 0)
-    if version_number < minimum or (version_number == minimum and match[4]):
+    if version_number < minimum or match[4]:
         raise ReaderVersionMismatch(release)
 
     command = [node, "--input-type=module", "-e", NODE_READER]
-    remaining = deadline - monotonic()
-    if remaining <= 0:
-        raise subprocess.TimeoutExpired(command, READER_TIMEOUT)
-    output = run_reader(command, text=text, timeout=remaining)
+    output = run_reader(command, text=text, budget=budget)
     version, values = json_reader_result(json.loads(output.decode("utf-8")), str)
     if version != release[1:]:
         raise ValueError("inconsistent Node release")
-    return version, values
+    return version, cast(dict[str, str], values)
 
 
-def read_python_dotenv(text: str) -> tuple[str, dict[str, str | None]]:
-    output = run_reader([sys.executable, "-I", "-c", DOTENV_READER], text=text)
+def read_python_dotenv(text: str, *, budget: _ReaderBudget | None = None) -> tuple[str, dict[str, str | None]]:
+    output = run_reader([sys.executable, "-I", "-c", DOTENV_READER], text=text, budget=budget)
     report = json.loads(output.decode("utf-8"))
     if report is None:
         raise FileNotFoundError("python-dotenv")
@@ -258,7 +290,7 @@ class LineReport:
 @dataclass(frozen=True)
 class ReaderReport:
     status: str
-    values: dict[str, str | None] | None = None
+    values: ReaderValues | None = None
 
 
 @dataclass(frozen=True)
@@ -266,6 +298,7 @@ class CheckReport:
     lines: list[LineReport]
     readers: dict[str, ReaderReport]
     exit_code: int
+    unmatched_keys: dict[str, dict[str, str | None]] = field(default_factory=dict)
 
 
 def escape_text(text: str, quote: str = "") -> str:
@@ -316,7 +349,7 @@ def assignment_issue(raw_key: str, separator: str, value: str) -> Diagnostic | N
         return Diagnostic(end + 1, "MISSING_EQUALS")
     if raw_key in SHELL_SPECIAL_NAMES:
         return Diagnostic(1, "SHELL_SPECIAL_NAME")
-    # Node util.parseEnv omits this key even for an otherwise literal assignment.
+    # Node versions differ in how util.parseEnv handles this special property.
     if raw_key == "__proto__":
         return Diagnostic(1, "NODE_SPECIAL_NAME")
 
@@ -358,7 +391,10 @@ def classify_line(number: int, line: str, has_lf: bool) -> LineReport:
     return LineReport(number, key, key_column)
 
 
-def collect_reader(read) -> ReaderReport:
+def collect_reader(read: Reader, *, budget: _ReaderBudget | None = None) -> ReaderReport:
+    check_interrupted()
+    if budget is not None and budget.expired():
+        return ReaderReport("失敗 (逾時)")
     try:
         version, values = read()
     except FileNotFoundError:
@@ -380,16 +416,37 @@ class InputRejected(ValueError):
     pass
 
 
+def _open_input(path: str) -> int:
+    try:
+        return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as error:
+        # A Unix-domain socket can fail to open before there is a descriptor to inspect.
+        try:
+            mode = os.stat(path).st_mode
+        except OSError:
+            raise error from None
+        if not stat.S_ISREG(mode):
+            raise InputRejected(f"不是一般檔案 ({error.strerror})") from None
+        raise
+
+
 def read_input(path: str) -> bytes:
     content = bytearray()
-    # Disable read-ahead so we consume at most one byte beyond the limit.
-    with open(path, "rb", buffering=0) as source:
+    descriptor = _open_input(path)
+    try:
+        mode = os.fstat(descriptor).st_mode
+        if not stat.S_ISREG(mode):
+            reason = f" ({os.strerror(errno.EISDIR)})" if stat.S_ISDIR(mode) else ""
+            raise InputRejected(f"不是一般檔案{reason}")
+        # Read from the verified descriptor and consume at most one byte beyond the limit.
         while len(content) <= MAX_INPUT_BYTES:
-            chunk = source.read(MAX_INPUT_BYTES + 1 - len(content))
+            chunk = os.read(descriptor, MAX_INPUT_BYTES + 1 - len(content))
             if not chunk:
                 return bytes(content)
             content.extend(chunk)
-        size = os.fstat(source.fileno()).st_size
+        size = os.fstat(descriptor).st_size
+    finally:
+        os.close(descriptor)
 
     prefix = decode_input(bytes(content), prefix_size=MAX_INPUT_BYTES)
     raise input_position_error(
@@ -426,8 +483,7 @@ def decode_input(content: bytes, *, prefix_size: int | None = None) -> str:
     return text
 
 
-def check(content: bytes, *, readers=None) -> CheckReport:
-    text = decode_input(content)
+def _split_input(text: str) -> list[str]:
     parts = text.split("\n")
     line_count = len(parts) if parts[-1] else len(parts) - 1
     if line_count > MAX_INPUT_LINES:
@@ -437,37 +493,46 @@ def check(content: bytes, *, readers=None) -> CheckReport:
             f"{line_count:,} lines (limit {MAX_INPUT_LINES:,} lines), "
             f"line {MAX_INPUT_LINES + 1}, column 1, byte offset {offset} (0-based)"
         )
+    return parts
 
+
+def _classify_lines(parts: list[str]) -> list[LineReport]:
     lines = [classify_line(number, line, True) for number, line in enumerate(parts[:-1], 1)]
     if parts[-1]:
         lines.append(classify_line(len(parts), parts[-1], False))
 
-    counts = Counter(
-        row.key for row in lines
-        if row.key is not None and "=" in parts[row.number - 1]
-    )
-    assignments = []
-    keys = []
+    counts = Counter(row.key for row in lines if row.key is not None)
     for index, row in enumerate(lines):
-        if counts[row.key] > 1 and "=" in parts[index]:
+        if row.key is not None and counts[row.key] > 1:
             duplicate = Diagnostic(row.key_column, "DUPLICATE_KEY")
             lines[index] = replace(
                 row, diagnostics=(duplicate, *row.diagnostics), status="OUTSIDE_SUBSET",
             )
-        elif row.key is not None and not row.diagnostics:
-            assignments.append(parts[index] + "\n")
-            keys.append(row.key)
+    return lines
 
-    if readers is None:
-        readers = [
-            ("bash", lambda: read_bash("".join(assignments), keys)),
-            ("node", lambda: read_node(text)),
-            ("python-dotenv", lambda: read_python_dotenv(text)),
-        ]
-    reader_reports = {name: collect_reader(read) for name, read in readers}
+
+def _read_all(text: str, parts: list[str], lines: list[LineReport]) -> dict[str, ReaderReport]:
+    assignments = []
+    keys = []
+    for row in lines:
+        if row.key is not None and not row.diagnostics:
+            assignments.append(parts[row.number - 1] + "\n")
+            keys.append(row.key)
+    bash_source = "".join(assignments)
+    budget = _ReaderBudget()
+    readers: list[tuple[str, Reader]] = [
+        ("bash", lambda: read_bash(bash_source, keys, budget=budget)),
+        ("node", lambda: read_node(text, budget=budget)),
+        ("python-dotenv", lambda: read_python_dotenv(text, budget=budget)),
+    ]
+    return {name: collect_reader(read, budget=budget) for name, read in readers}
+
+
+def _compare_readers(lines: list[LineReport], reader_reports: dict[str, ReaderReport]) -> CheckReport:
     reader_values = [reader.values for reader in reader_reports.values() if reader.values is not None]
+    unmatched_keys = _unmatched_reader_keys(lines, reader_reports)
     if len(reader_values) != len(reader_reports):
-        return CheckReport(lines, reader_reports, 4)
+        return CheckReport(lines, reader_reports, 4, unmatched_keys)
 
     for index, row in enumerate(lines):
         if row.diagnostics:
@@ -480,7 +545,32 @@ def check(content: bytes, *, readers=None) -> CheckReport:
             lines[index] = replace(row, status="PORTABLE", value=values.pop())
         else:
             lines[index] = replace(row, status="READER_DISAGREES_ON_SUBSET")
-    return CheckReport(lines, reader_reports, int(any(row.status != "PORTABLE" for row in lines)))
+    has_differences = bool(unmatched_keys) or any(row.status != "PORTABLE" for row in lines)
+    return CheckReport(lines, reader_reports, int(has_differences), unmatched_keys)
+
+
+def _unmatched_reader_keys(
+    lines: list[LineReport], readers: dict[str, ReaderReport],
+) -> dict[str, dict[str, str | None]]:
+    line_keys = {row.key for row in lines if row.key is not None}
+    unmatched = {}
+    for name, reader in readers.items():
+        if reader.values is not None:
+            extras = {key: reader.values[key] for key in sorted(reader.values.keys() - line_keys)}
+            if extras:
+                unmatched[name] = extras
+    return unmatched
+
+
+def check(content: bytes, *, readers: Iterable[tuple[str, Reader]] | None = None) -> CheckReport:
+    text = decode_input(content)
+    parts = _split_input(text)
+    lines = _classify_lines(parts)
+    if readers is None:
+        reader_reports = _read_all(text, parts, lines)
+    else:
+        reader_reports = {name: collect_reader(read) for name, read in readers}
+    return _compare_readers(lines, reader_reports)
 
 
 def display_value(key: str | None, reader: ReaderReport) -> str:
@@ -540,10 +630,18 @@ def main() -> int:
     else:
         for row in report.lines:
             print_line(row, report.readers)
+    if report.unmatched_keys:
+        print("Reader keys not matched to a line")
+        for name, keys in report.unmatched_keys.items():
+            for key, value in keys.items():
+                rendered = "(no value)" if value is None else quote_text(value)
+                print(f"  {name}: {quote_text(key)} = {rendered}")
     return report.exit_code
 
 
 if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     for signum in (signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, note_interrupt)
     try:

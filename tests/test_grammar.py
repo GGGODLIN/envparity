@@ -1,4 +1,5 @@
 import json
+import subprocess
 
 import pytest
 
@@ -95,6 +96,20 @@ def test_rejected_syntax_reports_its_reason_and_location(tmp_path, source, key, 
 
 
 @pytest.mark.usefixtures("real_readers")
+@pytest.mark.parametrize("source,bare_line", [(b"A\nA=1\n", 1), (b"A=1\nA\n", 2)])
+def test_bare_key_counts_as_a_duplicate(tmp_path, source, bare_line):
+    result = run_cli(tmp_path, source)
+    assert result.returncode == 1
+    lines = result.stdout.splitlines()
+    for number in (1, 2):
+        reason = "DUPLICATE_KEY"
+        if number == bare_line:
+            reason += " / MISSING_EQUALS (column 2)"
+        assert f"line {number}, column 1 OUTSIDE_SUBSET A: {reason}" in lines
+        assert f"  bash: 未執行：子集外（{reason}）" in lines
+
+
+@pytest.mark.usefixtures("real_readers")
 def test_both_duplicate_assignments_report_the_readers_final_value(tmp_path):
     result = run_cli(tmp_path, b"KEY=x\nKEY=y\n")
     assert result.returncode == 1
@@ -149,10 +164,22 @@ def test_shell_special_names_are_reported_without_sourcing(tmp_path, key):
     assert "  node: 'value'\n  python-dotenv: 'value'" in result.stdout
 
 
+def real_node_values(source):
+    node = require_node_parse_env()
+    output = subprocess.check_output(
+        [node, "-e", "console.log(JSON.stringify(require('node:util').parseEnv(require('node:fs').readFileSync(0, 'utf8'))))"],
+        input=source, env={}, timeout=5,
+    )
+    return json.loads(output)
+
+
 @pytest.mark.usefixtures("real_readers")
-def test_node_discards_proto_key(tmp_path):
-    result = run_cli(tmp_path, b"__proto__=x\n")
+def test_node_special_name_reports_the_installed_readers_value(tmp_path):
+    source = b"__proto__=x\n"
+    values = real_node_values(source)
+    expected = repr(values["__proto__"]) if "__proto__" in values else "(missing)"
+    result = run_cli(tmp_path, source)
     assert result.returncode == 1
     assert "line 1, column 1 OUTSIDE_SUBSET __proto__: NODE_SPECIAL_NAME" in result.stdout
     assert "  bash: 未執行：子集外（NODE_SPECIAL_NAME）" in result.stdout
-    assert "  node: (missing)\n  python-dotenv: 'x'" in result.stdout
+    assert f"  node: {expected}\n  python-dotenv: 'x'" in result.stdout

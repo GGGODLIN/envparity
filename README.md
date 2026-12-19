@@ -13,7 +13,7 @@ envparity is a dotenv checker for the Precision lane of the Code Olympics Winter
 
 ## Portable subset
 
-Input is UTF-8. The portable subset accepts blank lines, comments beginning with `#` in column 1, and plain `KEY=VALUE` assignments on LF lines. The final line can omit its LF. Keys match `[A-Za-z_][A-Za-z0-9_]*`. Assignments have no whitespace around `=`. Every assignment to a repeated key is outside the subset. Bash special names and Node's `__proto__` are excluded.
+Input is UTF-8. The portable subset accepts blank lines, comments beginning with `#` in column 1, and plain `KEY=VALUE` assignments on LF lines. The final line can omit its LF. Keys match `[A-Za-z_][A-Za-z0-9_]*`. Assignments have no whitespace around `=`. Every occurrence of a repeated key is outside the subset, including a bare key without `=`. Bash special names and Node's `__proto__` are excluded.
 
 A value is empty or unquoted and composed only of these literal characters.
 
@@ -25,18 +25,18 @@ The calibration tested each visible non-space ASCII character at the start, midd
 
 ## Reader design
 
-- Bash sources a temporary file containing only accepted plain assignments. It runs in a private temporary directory with profiles disabled and a disabled search path.
+- Bash sources a temporary file containing only accepted plain assignments. A separate file supplies NUL-delimited key names, so even a maximum-size key does not become a command-line argument. Bash runs in a private temporary directory with profiles disabled and a disabled search path.
 - Node uses `util.parseEnv` on the original file content. The file reaches Node as data after startup, so an assignment such as `NODE_OPTIONS=...` stays data. The CLI does not use `--env-file`.
 - python-dotenv also parses the original content. All three reader processes start with fresh environments. Bash receives a controlled `PATH` that points to a nonexistent directory.
-- The report shows each reader's version or the reason for failure. A missing, unsupported, timed-out, or broken reader makes the comparison `INCOMPLETE`. A line that fits the grammar needs all three reader results before it can be marked `PORTABLE`.
-- Inputs over 1 MiB or 10,000 lines and files containing invalid UTF-8, NUL, or an isolated CR are rejected before comparison. For input-byte errors the diagnostic includes the line, column, and byte offset.
+- The report shows each reader's version or the reason for failure. A missing, unsupported, timed-out, or broken reader makes the comparison `INCOMPLETE`. A line that fits the grammar needs all three reader results before it can be marked `PORTABLE`. All reader processes, including Node's version probe, share one five-second deadline from the first reader launch.
+- Inputs over 1 MiB or 10,000 lines, non-regular files, and files containing invalid UTF-8, NUL, or an isolated CR are rejected before comparison. For input-byte errors the diagnostic includes the line, column, and byte offset.
 
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | All readers succeeded and every line is within the subset and agrees. An empty file qualifies after all three readers succeed. |
-| `1` | Comparison finished with at least one `OUTSIDE_SUBSET` or `READER_DISAGREES_ON_SUBSET` line. |
+| `0` | All readers succeeded, every line is within the subset and agrees, and no reader returned an unmatched key. An empty file qualifies after all three readers succeed. |
+| `1` | Comparison finished with at least one `OUTSIDE_SUBSET` or `READER_DISAGREES_ON_SUBSET` line, or a reader key without a matching source line. |
 | `2` | Command usage error. |
 | `3` | `INPUT_REJECTED` for an unreadable path or invalid file. |
 | `4` | `INCOMPLETE` because at least one reader was unavailable, unsupported, timed out, or failed. This code takes precedence over `1`. |
@@ -45,7 +45,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 ## How the tests check it
 
 - The named case table records synthetic input bytes, expected CLI verdicts and exit codes, and an explanation. The README check rejects an empty case list, unknown names, and duplicate names. Its controls empty a list and insert unknown or repeated names into copies of the README text. [Case table](/tests/named_cases.py) · [CLI and README tests](/tests/test_named_cases.py)
-- P1 uses Hypothesis to generate 50 files of up to 50 lines and checks reported portable values byte-for-byte against the three real readers. It checks that the run actually found portable keys. A test-only alphabet that admits `#` shrinks to `K=#`, which Node reads as empty. [Portability tests](/tests/test_portability.py)
+- P1 uses Hypothesis to generate 50 files of up to 50 lines. Each file must produce exit code `0`, every generated key must be reported as portable, and every reported value must match the three real readers byte-for-byte. It also checks that the run actually found portable keys. A test-only alphabet that admits `#` shrinks to `K=#`, which Node reads as empty. [Portability tests](/tests/test_portability.py)
 - P3 enumerates hostile forms in key and value positions, checking the Bash verdict, the data readers, and the absence of a harmless marker file. A separate test feeds a marker-writing line directly to Bash and observes the marker. The normal CLI excludes that line. [Hostile-input tests](/tests/test_hostile_content.py)
 - P4 enumerates all 125 combinations of two successful values, absence, timeout, and failure across three test readers. A separate CLI test removes Node from `PATH`. The calibration treats a timeout as success and the expected exit-code check catches it. [Reader-failure tests](/tests/test_reader_failure.py)
 
@@ -59,6 +59,8 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - **Isolated CR** rejects the file and identifies the byte.
 - **NUL byte** rejects the file and identifies the byte.
 - **Invalid UTF-8** rejects the file at the first invalid sequence.
+- **Long key** compares a 1 MiB file containing one long key and a one-character value across all three readers.
+- **Non-regular file** rejects a FIFO without waiting for a writer, and rejects devices and sockets.
 - **Over 1 MiB** rejects the file and gives its size and the limit.
 - **Over 10,000 lines** rejects the file and identifies the first excess line.
 - **Missing path** reports a file-open error.
@@ -67,7 +69,8 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - **Empty key** reports a missing key before `=`.
 - **Hyphenated key** identifies the invalid key character.
 - **Whitespace around equals** distinguishes whitespace before and after `=`.
-- **Duplicate key** marks both assignments outside the subset.
+- **Duplicate key** marks all matching occurrences outside the subset.
+- **Extra reader keys** lists each reader's keys and values without matching source-line keys, with the same escaping as the per-line report.
 - **Inline hash without whitespace** reports the differing parser values.
 - **Dollar sign in value** marks the value outside the subset.
 - **Leading tilde** marks the value outside the subset before Bash can expand it.
@@ -80,7 +83,6 @@ The calibration tested each visible non-space ASCII character at the start, midd
 - **Multiline quoted value** can cause a plain assignment on the next line to be labeled `READER_DISAGREES_ON_SUBSET`. Node and python-dotenv read that line as part of the preceding quoted value, while Bash receives only the lines that qualify as plain assignments.
 - **Non-ASCII value** is outside the subset. The tool decodes valid UTF-8 but gives no portability verdict for these values.
 - **Rewrite suggestions** are outside scope. The CLI diagnoses the file and leaves it untouched.
-- **Extra reader keys** are ignored when they have no corresponding key in the source report. The case table verifies this with a test reader.
 - **Bash 5.x runtime** was not used for the character calibration, which ran with Bash 3.2.57 on macOS. The special-name list follows both the Bash 3.2 and Bash 5 manuals. On a clean Ubuntu 24.04 machine with Bash 5.2.21, Python 3.12.3 and Node.js 22.12.0, the full suite, including the property test against the real readers, passed 173 of 173.
 - **Other encodings** are unsupported. Input decoding uses UTF-8 only.
 - **Non-LF line endings** are outside the portable subset. CRLF is diagnosed per line and isolated CR rejects the file.

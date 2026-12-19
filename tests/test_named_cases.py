@@ -18,7 +18,7 @@ SPEC_CASE_NAMES = {
     "Invalid UTF-8", "Over 1 MiB", "Over 10,000 lines", "Missing path", "Directory path",
     "Line without equals", "Empty key", "Hyphenated key", "Whitespace around equals", "Duplicate key",
     "Export prefix", "Inline hash without whitespace", "Double-quoted backslash-n", "Single-quoted value",
-    "Dollar sign in value", "Leading tilde", "Multiline quoted value",
+    "Dollar sign in value", "Leading tilde", "Multiline quoted value", "Long key", "Non-regular file",
 }
 
 
@@ -52,7 +52,11 @@ def assert_readme_case_lists(text):
 
 
 def test_readme_case_lists_match_table():
-    assert_readme_case_lists(read_readme())
+    text = read_readme()
+    assert_readme_case_lists(text)
+    handled = readme_section(text, HANDLED)
+    for name in ("Long key", "Non-regular file", "Extra reader keys"):
+        assert f"- **{name}**" in handled
 
 
 @pytest.mark.parametrize("heading", [HANDLED, UNHANDLED])
@@ -105,6 +109,9 @@ def test_named_case_through_cli(tmp_path, case):
     elif case.mode == "directory":
         path.mkdir()
 
+    elif case.mode == "fifo":
+        os.mkfifo(path)
+
     env = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"}
     if case.mode == "extra-node-key":
         bin_dir = tmp_path / "bin"
@@ -113,10 +120,15 @@ def test_named_case_through_cli(tmp_path, case):
         node_script(bin_dir, output='["20.12.0", {"A":"1", "EXTRA":"unexpected"}]')
         env["PATH"] = str(bin_dir)
 
-    result = subprocess.run(
-        [sys.executable, "-m", "envparity", path.name], cwd=tmp_path, env=env,
-        input=case.source if case.mode == "stdin" else b"", capture_output=True, timeout=20,
-    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "envparity", path.name], cwd=tmp_path, env=env,
+            input=case.source if case.mode == "stdin" else b"", capture_output=True,
+            timeout=1 if case.mode == "fifo" else 20,
+        )
+    finally:
+        if case.mode == "fifo":
+            path.unlink()
     stdout = result.stdout.decode("utf-8")
     stderr = result.stderr.decode("utf-8")
     assert result.returncode == case.exit_code, case.description
@@ -133,7 +145,7 @@ def test_named_case_through_cli(tmp_path, case):
         assert node.startswith("node (util.parseEnv): 已執行 (")
         assert dotenv.startswith("python-dotenv: 已執行 (")
         if case.exact_body:
-            assert tuple(body) == case.expected
+            assert tuple(body) == case.expected, case.description
         else:
             report = "\n".join(body)
             for expected in case.expected:

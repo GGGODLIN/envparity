@@ -44,14 +44,14 @@ class Sample:
     description: str
     exit_code: int
     evidence: str
-    has_evidence: Callable[[list[str]], bool]
+    has_evidence: Callable[[str, list[str]], bool]
 
 
-def has_portable_key(lines: list[str]) -> bool:
+def has_portable_key(_source: str, lines: list[str]) -> bool:
     return any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]* PORTABLE .*", line) for line in lines)
 
 
-def has_reader_difference(lines: list[str]) -> bool:
+def has_reader_difference(_source: str, lines: list[str]) -> bool:
     if any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]* READER_DISAGREES_ON_SUBSET", line) for line in lines):
         return True
 
@@ -67,15 +67,23 @@ def has_reader_difference(lines: list[str]) -> bool:
     return False
 
 
-def has_bash_exclusion(lines: list[str]) -> bool:
-    return any(line.startswith("  bash: 未執行：子集外（") for line in lines)
+def has_bash_exclusion(source: str, lines: list[str]) -> bool:
+    source_lines = source.split("\n")
+    for heading, bash_row in zip(lines, lines[1:]):
+        if not bash_row.startswith("  bash: 未執行：子集外（"):
+            continue
+        match = re.match(r"line ([0-9]+), column [0-9]+ OUTSIDE_SUBSET\b", heading)
+        if match and any(token in source_lines[int(match[1]) - 1] for token in ("$(", "`", ";", "|", "&", "<", ">")):
+            return True
+    return False
 
 
 SAMPLES = (
     Sample("portable.envfile", "Portable assignments", 0, "a PORTABLE key", has_portable_key),
     Sample("reader-divergence.envfile", "Readers return different values", 1,
            "a reader value difference", has_reader_difference),
-    Sample("hostile.envfile", "Hostile lines excluded from Bash", 1, "a Bash exclusion", has_bash_exclusion),
+    Sample("hostile.envfile", "Hostile lines excluded from Bash", 1,
+           "a Bash exclusion on a line with shell syntax", has_bash_exclusion),
 )
 
 
@@ -121,12 +129,12 @@ def record_samples() -> tuple[list[Recording], dict[str, str]]:
             if version != versions.setdefault(reader, version):
                 raise ReplayError(f"{name}: {cli_label} version changed during recording")
 
-        found = sample.has_evidence(lines[len(READERS):])
+        source = content.decode("utf-8")
+        found = sample.has_evidence(source, lines[len(READERS):])
         if result.returncode != sample.exit_code or not found:
             relation = "with" if found else "without"
             raise ReplayError(f"{claim} (observed exit code {result.returncode} {relation} {sample.evidence})")
 
-        source = content.decode("utf-8")
         # Keep LF as a line break and use the CLI's notation for other invisible characters.
         visible_source = "\n".join(escape_text(line) for line in source.split("\n"))
         recordings.append(Recording(name, sample.description, visible_source, stdout, stderr, result.returncode))

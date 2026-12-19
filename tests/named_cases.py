@@ -13,7 +13,7 @@ class NamedCase:
     exit_code: int
     expected: tuple[str, ...]
     description: str
-    mode: Literal["file", "missing", "directory", "stdin", "extra-node-key"] = "file"
+    mode: Literal["file", "missing", "directory", "fifo", "stdin", "extra-node-key"] = "file"
     exact_body: bool = False
 
 
@@ -45,6 +45,15 @@ CASES = (
         "Invalid UTF-8", b"#\xc3\xa9\xff\n", 3,
         ("invalid UTF-8 at line 1, column 3, byte offset 3 (0-based)",),
         "A multibyte character separates the character column from the byte offset.",
+    ),
+    NamedCase(
+        "Long key", b"A" * 1_048_573 + b"=1\n", 0,
+        ("line 1", "A" * 1_048_573 + " PORTABLE 1", "  bash: '1'", "  node: '1'", "  python-dotenv: '1'"),
+        "A single key fills a legal 1 MiB file without exceeding Bash's argument size limit.", exact_body=True,
+    ),
+    NamedCase(
+        "Non-regular file", b"", 3, ("不是一般檔案",),
+        "A FIFO without a writer is immediately rejected.", mode="fifo",
     ),
     NamedCase(
         "Over 1 MiB", b"#" + b"x" * 1_048_576, 3,
@@ -144,9 +153,10 @@ CASES = (
         "The report contains only the diagnostic and reader values, and the input stays intact.", exact_body=True,
     ),
     NamedCase(
-        "Extra reader keys", b"A=1\n", 0,
-        ("line 1", "A PORTABLE 1", "  bash: '1'", "  node: '1'", "  python-dotenv: '1'"),
-        "A test Node reader returns an extra key. The verdict and report only use A.",
+        "Extra reader keys", b"A=1\n", 1,
+        ("line 1", "A PORTABLE 1", "  bash: '1'", "  node: '1'", "  python-dotenv: '1'",
+         "Reader keys not matched to a line", "  node: 'EXTRA' = 'unexpected'"),
+        "The report shows both the portable key and the extra key returned by the test Node reader.",
         mode="extra-node-key", exact_body=True,
     ),
     NamedCase(

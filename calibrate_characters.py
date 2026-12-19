@@ -2,11 +2,36 @@
 
 import json
 import subprocess
+from typing import NotRequired, TypeAlias, TypedDict
 
 from envparity import read_bash, read_node, read_python_dotenv
 
 
-def probe(literal):
+class ValueObservation(TypedDict):
+    value: str | None
+    redacted: NotRequired[bool]
+
+
+class FailureObservation(TypedDict):
+    exit_code: int
+
+
+ProbeResult: TypeAlias = dict[str, ValueObservation | FailureObservation]
+
+
+class CharacterCalibration(TypedDict):
+    character: str
+    included: bool
+    positions: dict[str, ProbeResult]
+
+
+class CalibrationReceipt(TypedDict):
+    versions: dict[str, str]
+    characters: list[CharacterCalibration]
+
+
+def probe(literal: str) -> ProbeResult:
+    bash_result: ValueObservation | FailureObservation
     # Only fixed, single-character probes and their fixed contexts reach bash.
     text = f"K={literal}\n"
     try:
@@ -27,13 +52,13 @@ def probe(literal):
     }
 
 
-def calibrate():
+def calibrate() -> CalibrationReceipt:
     versions = {
         "bash": read_bash("K=1\n", ["K"])[0],
         "node": read_node("K=1\n")[0],
         "python-dotenv": read_python_dotenv("K=1\n")[0],
     }
-    characters = []
+    characters: list[CharacterCalibration] = []
     for code in range(0x21, 0x7F):
         character = chr(code)
         positions = {

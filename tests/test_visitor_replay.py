@@ -243,6 +243,17 @@ def test_replay_rejects_mislabeled_examples(copied_generator, name, content, cla
     print(f"{name}: exit={result.returncode}\n{result.stderr}", end="")
 
 
+@pytest.mark.parametrize("content", [b'K="x"\n', b'# comment with ;\nK="x"\n'])
+def test_replay_rejects_hostile_sample_without_shell_syntax_on_excluded_line(copied_generator, content):
+    name = "hostile.envfile"
+    result, output, previous = copied_generator(name, content)
+
+    assert result.returncode == 1, result.stderr or result.stdout
+    assert name in result.stderr
+    assert "Hostile lines excluded from Bash" in result.stderr
+    assert output == previous
+
+
 def test_replay_accepts_a_disagreement_on_the_subset(copied_generator):
     name = "reader-divergence.envfile"
     result, output, _ = copied_generator(name, b'A="first\nB=1\nlast"\nC=2\n')
@@ -253,9 +264,20 @@ def test_replay_accepts_a_disagreement_on_the_subset(copied_generator):
     assert "\nB READER_DISAGREES_ON_SUBSET\n" in page.text[f"stdout-{name}"]
 
 
+def assert_demo_public_url(demo):
+    assert re.search(r"^Public URL: (?:added after deployment|https://\S+)$", demo, re.MULTILINE)
+
+
 def test_readme_links_replay_and_documents_regeneration():
     demo = (ROOT / "README.md").read_text(encoding="utf-8").split("\n## Demo\n", 1)[1]
     assert "](/demo/index.html)" in demo
     assert "recorded replay" in demo.lower()
     assert ".venv/bin/python generate_demo.py" in demo
-    assert "Public URL: added after deployment" in demo
+    assert_demo_public_url(demo)
+
+
+@pytest.mark.parametrize("url", ["added after deployment", "https://example.invalid/demo/"])
+def test_readme_demo_url_accepts_pre_and_post_deployment(url):
+    assert_demo_public_url(f"Public URL: {url}\n")
+    with pytest.raises(AssertionError):
+        assert_demo_public_url("Public URL: http://example.invalid/demo/\n")

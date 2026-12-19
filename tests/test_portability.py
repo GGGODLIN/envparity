@@ -18,12 +18,8 @@ def calibrated_alphabet():
 
 @st.composite
 def subset_files(draw):
-    # Sample both mixed-case and uppercase namespaces clear of documented special keys.
-    mixed_keys = st.from_regex(r"[A-Za-z_][A-Za-z_0-9]{0,6}[a-z][A-Za-z_0-9]{0,6}", fullmatch=True).filter(
-        lambda key: key not in {"auto_resume", "histchars", "__proto__"}
-    )
-    upper_keys = st.from_regex(r"[A-Z_][A-Z_0-9]{0,14}[89]", fullmatch=True)
-    keys = st.one_of(st.sampled_from(tuple(string.ascii_letters)), upper_keys, mixed_keys)
+    # Reserve a prefix outside the readers' special names while varying the suffix.
+    keys = st.from_regex(r"ENVPARITY_TEST_[A-Za-z_0-9]{0,14}", fullmatch=True)
     values = st.text(alphabet=calibrated_alphabet(), max_size=24)
     comments = st.text(alphabet=string.ascii_letters + " =#é\t", max_size=24).map(lambda text: "#" + text)
     line_count = draw(st.one_of(st.just(0), st.just(50), st.integers(1, 49)))
@@ -84,6 +80,8 @@ def test_p1_portable_assignments_match_independent_real_reader_bytes():
             for line in report.lines
             if line.status == "PORTABLE" and line.key is not None
         }
+        assert report.exit_code == 0, f"P1 rejected a generated subset file: {text!r}"
+        assert portable.keys() == assignments.keys(), f"P1 omitted generated keys: {text!r}"
         assert_p1_bytes(text, assignments, portable)
         examples += 1
         portable_keys += len(portable)

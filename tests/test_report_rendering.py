@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+from test_grammar import real_node_values
 from test_reader_failure import node_script
 from test_reader_probe import ROOT, executable_version, require_executable, require_node_parse_env, require_python_dotenv
 
@@ -125,9 +126,55 @@ def test_key_and_diagnostic_escape_file_text(tmp_path, versions, character, key_
     ))
 
 
-def test_missing_node_key_is_reported_as_missing(tmp_path, versions):
-    absent = run_report(tmp_path, b"__proto__=\n")
-    assert_report(absent, versions, outside_row("__proto__", 1, "NODE_SPECIAL_NAME", "(missing)", "''"))
+@pytest.mark.parametrize(
+    "source,reader_row",
+    [
+        (b"export\tA=x\n", r"  node: 'export\x09A' = 'x'"),
+        (b"'A'=x\n", "  python-dotenv: 'A' = 'x'"),
+    ],
+)
+def test_reader_keys_without_source_matches_are_reported(tmp_path, versions, source, reader_row):
+    result = run_report(tmp_path, source)
+    assert result.returncode == 1
+    assert result.stderr == b""
+    assert result.stdout.decode("utf-8").splitlines()[-2:] == [
+        "Reader keys not matched to a line", reader_row,
+    ]
+
+
+def test_unmatched_keys_are_reported_even_if_another_reader_fails(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    node_script(bin_dir, output='["20.12.0", {"A":"1", "EXTRA":"unexpected"}]')
+
+    result = run_report(tmp_path, b"A=1\n", bin_dir=bin_dir)
+
+    assert result.returncode == 4
+    assert result.stderr == b""
+    lines = result.stdout.decode("utf-8").splitlines()
+    assert lines[0] == "bash: 未執行：找不到"
+    assert "INCOMPLETE" in lines
+    assert lines[-2:] == ["Reader keys not matched to a line", "  node: 'EXTRA' = 'unexpected'"]
+
+
+def test_real_node_special_name_report_matches_actual_parse(tmp_path, versions):
+    source = b"__proto__=\n"
+    values = real_node_values(source)
+    expected = repr(values["__proto__"]) if "__proto__" in values else "(missing)"
+    result = run_report(tmp_path, source)
+    assert_report(result, versions, outside_row("__proto__", 1, "NODE_SPECIAL_NAME", expected, "''"))
+
+
+def test_missing_node_key_is_reported_as_missing(tmp_path, bash_dotenv_versions):
+    bash, dotenv = bash_dotenv_versions
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "bash").symlink_to(require_executable("bash"))
+    node_script(bin_dir, output='["20.12.0", {}]')
+    absent = run_report(tmp_path, b"__proto__=\n", bin_dir=bin_dir)
+    assert_report(absent, (bash, "20.12.0", dotenv), outside_row(
+        "__proto__", 1, "NODE_SPECIAL_NAME", "(missing)", "''",
+    ))
 
 
 def test_empty_and_reader_failure_have_distinct_statuses(tmp_path, bash_dotenv_versions):

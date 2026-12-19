@@ -1,5 +1,6 @@
 import errno
 import os
+import socket
 import subprocess
 import sys
 from time import perf_counter
@@ -33,7 +34,7 @@ sys.addaudithook(trace_launch)
     )
     trace = tmp_path / "reader-launches"
 
-    def run(*args):
+    def run(*args, timeout=20):
         trace.write_text("", encoding="utf-8")
         start = perf_counter()
         result = subprocess.run(
@@ -42,7 +43,7 @@ sys.addaudithook(trace_launch)
             env={**os.environ, "PYTHONPATH": str(tmp_path), "ENVPARITY_TEST_TRACE": str(trace)},
             capture_output=True,
             encoding="utf-8",
-            timeout=20,
+            timeout=timeout,
         )
         elapsed = perf_counter() - start
         return result, trace.read_text(encoding="utf-8").splitlines(), elapsed
@@ -209,6 +210,33 @@ def test_file_errors_report_the_path_and_system_reason(tmp_path, observe_cli, ki
         path.chmod(0)
 
     assert_rejected(observe_cli(path), str(path), os.strerror(code))
+
+
+def test_fifo_without_a_writer_is_rejected_without_starting_readers(tmp_path, observe_cli):
+    path = tmp_path / "fifo"
+    os.mkfifo(path)
+    try:
+        observation = observe_cli(path, timeout=1)
+    finally:
+        path.unlink()
+    assert_rejected(observation, str(path), "不是一般檔案")
+
+
+def test_device_is_rejected_without_starting_readers(observe_cli):
+    assert_rejected(observe_cli(os.devnull, timeout=1), os.devnull, "不是一般檔案")
+
+
+def test_socket_is_rejected_without_starting_readers(tmp_path, observe_cli):
+    with socket.socket(socket.AF_UNIX) as listener:
+        # Use a relative socket name to stay within the Unix-domain pathname limit.
+        previous = os.getcwd()
+        os.chdir(tmp_path)
+        try:
+            listener.bind("socket")
+        finally:
+            os.chdir(previous)
+        path = tmp_path / "socket"
+        assert_rejected(observe_cli(path, timeout=1), str(path), "不是一般檔案")
 
 
 @pytest.mark.parametrize("args", [(), ("first", "second")], ids=["missing", "extra"])

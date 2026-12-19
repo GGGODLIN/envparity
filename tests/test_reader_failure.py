@@ -74,7 +74,7 @@ def test_node_missing_from_path_leaves_assignments_unconfirmed(tmp_path, isolate
     assert_incomplete(result)
 
 
-@pytest.mark.parametrize("release", ["v20.11.1", "v20.12.0-rc.1", "v21.6.2"])
+@pytest.mark.parametrize("release", ["v20.11.1", "v20.12.0-rc.1", "v21.6.2", "v22.0.0-rc.1"])
 def test_old_node_reports_its_release(tmp_path, isolated_path, release):
     (isolated_path / "bash").symlink_to(require_executable("bash"))
     node_script(isolated_path, release=release, output=json.dumps([release[1:], {"A": "1"}]))
@@ -242,8 +242,57 @@ def test_cli_reclaims_reader_group_and_directory(tmp_path, isolated_path, ending
             assert cli.returncode == 4
             assert "bash: 失敗 (結束碼 7)" in stdout.splitlines()
         else:
-            assert cli.returncode != 0
+            assert cli.returncode == {"SIGINT": 130, "SIGTERM": 143}[ending]
+            assert f"INCOMPLETE: 收到 {ending}" in stderr.splitlines()
             assert "Traceback" not in stdout + stderr
+
+
+def test_readers_share_one_cli_deadline(tmp_path, isolated_path):
+    receipt = tmp_path / "reader-processes.json"
+    tracked_bash(isolated_path, receipt, "timeout")
+    launched = tmp_path / "node-started"
+    write_executable(
+        isolated_path / "node",
+        f"from pathlib import Path\nimport time\nPath({str(launched)!r}).touch()\ntime.sleep(30)\n",
+    )
+
+    started = monotonic()
+    result = observed_cli(tmp_path, isolated_path, label="shared reader deadline")
+    elapsed = monotonic() - started
+
+    assert_reclaimed("shared reader deadline", receipt)
+    assert_incomplete(result)
+    assert "bash: 失敗 (逾時)" in result.stdout.splitlines()
+    assert "node (util.parseEnv): 失敗 (逾時)" in result.stdout.splitlines()
+    assert "python-dotenv: 失敗 (逾時)" in result.stdout.splitlines()
+    assert not launched.exists()
+    assert elapsed < 6, f"shared reader deadline took {elapsed:.3f}s"
+
+
+def test_node_version_probe_counts_toward_shared_deadline(tmp_path, isolated_path):
+    write_executable(
+        isolated_path / "bash",
+        'import sys, time\ntime.sleep(2)\nsys.stdout.buffer.write(b"5.2.0\\0x\\0" + b"1\\0")\n',
+    )
+    parsed = tmp_path / "node-parse-started"
+    write_executable(
+        isolated_path / "node",
+        f"import sys, time\nfrom pathlib import Path\n"
+        f"if sys.argv[1] == '--version':\n"
+        f"    time.sleep(2)\n    print('v22.0.0')\n"
+        f"else:\n    Path({str(parsed)!r}).touch()\n    time.sleep(30)\n",
+    )
+
+    started = monotonic()
+    result = observed_cli(tmp_path, isolated_path, label="Node version uses reader deadline")
+    elapsed = monotonic() - started
+
+    assert parsed.exists()
+    assert_incomplete(result)
+    assert "bash: 已執行 (5.2.0)" in result.stdout.splitlines()
+    assert "node (util.parseEnv): 失敗 (逾時)" in result.stdout.splitlines()
+    assert "python-dotenv: 失敗 (逾時)" in result.stdout.splitlines()
+    assert elapsed < 6, f"version probe and parse took {elapsed:.3f}s"
 
 
 def test_cleanup_check_detects_a_leftover_child_and_directory(tmp_path, isolated_path):

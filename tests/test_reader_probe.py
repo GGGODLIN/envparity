@@ -102,6 +102,28 @@ def test_one_assignment_is_portable_on_three_real_readers(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
+def test_ascii_io_environment_still_reports_in_utf8(tmp_path):
+    require_executable("bash")
+    require_node_parse_env()
+    require_python_dotenv()
+
+    result = run_cli(tmp_path, b"A=1\n", overrides={"PYTHONIOENCODING": "ascii"})
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert "bash: 已執行 (" in result.stdout
+    assert "A PORTABLE 1" in result.stdout.splitlines()
+
+    missing = tmp_path / "缺少.envfile"
+    rejected = subprocess.run(
+        [sys.executable, "-m", "envparity", str(missing)], cwd=ROOT,
+        env={**os.environ, "PYTHONIOENCODING": "ascii"},
+        capture_output=True, encoding="utf-8", timeout=5,
+    )
+    assert rejected.returncode == 3, rejected.stderr
+    assert rejected.stderr.startswith(f"INPUT_REJECTED {missing}: ")
+    assert "Traceback" not in rejected.stderr
+
+
 def test_one_assignment_wins_over_same_key_in_parent(tmp_path):
     require_executable("bash")
     require_node_parse_env()
@@ -155,6 +177,7 @@ def test_project_python_minimum_satisfies_pinned_dependencies():
     minimum = tuple(map(int, floor.groups()))
     assert minimum >= (3, 11)
 
+    require_python_dotenv()
     for name in ("python-dotenv", "pytest", "hypothesis"):
         requirement = metadata(name)["Requires-Python"]
         floor = re.fullmatch(r">=(\d+)\.(\d+)", requirement)
