@@ -13,6 +13,7 @@ import envparity
 
 
 ROOT = Path(__file__).resolve().parents[1]
+NODE_REQUIREMENT = "needs 20.12+ on 20.x, 21.7+ on 21.x, or 22+"
 
 
 def require_executable(name):
@@ -46,9 +47,47 @@ def executable_version(command):
     return subprocess.check_output(command, env={}, encoding="utf-8", timeout=5).strip()
 
 
+def node_supports_parse_env(release):
+    match = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.[0-9]+", release)
+    if match is None:
+        return False
+    major, minor = map(int, match.groups())
+    return major >= 22 or (major == 21 and minor >= 7) or (major == 20 and minor >= 12)
+
+
+def require_node_parse_env():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    try:
+        release = executable_version([node, "--version"])
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        pytest.skip("could not determine node version")
+    if not node_supports_parse_env(release):
+        pytest.skip(f"node {release or '<empty version>'} lacks util.parseEnv; {NODE_REQUIREMENT}")
+    return node
+
+
+def test_node_parse_env_support_matches_release_table():
+    cases = (
+        ("v18.19.1", False),
+        ("v20.11.1", False),
+        ("v20.12.0", True),
+        ("v20.12.0-rc.1", False),
+        ("v21.6.2", False),
+        ("v21.7.0", True),
+        ("v22.0.0", True),
+        ("v24.22.1", True),
+        ("", False),
+        ("亂碼", False),
+    )
+    for release, supported in cases:
+        assert node_supports_parse_env(release) is supported, repr(release)
+
+
 def test_one_assignment_is_portable_on_three_real_readers(tmp_path):
     bash = require_executable("bash")
-    node = require_executable("node")
+    node = require_node_parse_env()
     bash_version = executable_version([bash, "--noprofile", "--norc", "-c", 'printf "%s" "$BASH_VERSION"'])
     node_version = executable_version([node, "-p", "process.versions.node"])
     dotenv_version = require_python_dotenv()
@@ -65,7 +104,7 @@ def test_one_assignment_is_portable_on_three_real_readers(tmp_path):
 
 def test_one_assignment_wins_over_same_key_in_parent(tmp_path):
     require_executable("bash")
-    require_executable("node")
+    require_node_parse_env()
     require_python_dotenv()
 
     result = run_cli(tmp_path, b"A=1\n", overrides={"A": "parent"})
@@ -99,7 +138,7 @@ def test_bash_runs_with_no_search_path_in_private_directory_and_cleans_up():
 
 
 def test_node_treats_node_options_in_input_as_data(tmp_path):
-    node = require_executable("node")
+    node = require_node_parse_env()
     node_version = executable_version([node, "-p", "process.versions.node"])
 
     result = run_cli(tmp_path, b"NODE_OPTIONS=--require=/nonexistent-envparity-probe\n")

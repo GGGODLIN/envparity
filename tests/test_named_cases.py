@@ -8,7 +8,7 @@ import pytest
 
 from named_cases import CASES
 from test_reader_failure import node_script
-from test_reader_probe import ROOT, require_executable, require_python_dotenv
+from test_reader_probe import ROOT, require_executable, require_node_parse_env, require_python_dotenv
 
 
 HANDLED = "Handled cases"
@@ -95,7 +95,8 @@ def test_named_case_table_covers_spec_cases_once():
 def test_named_case_through_cli(tmp_path, case):
     if case.exit_code in {0, 1}:
         require_executable("bash")
-        require_executable("node")
+        if case.mode != "extra-node-key":
+            require_node_parse_env()
         require_python_dotenv()
 
     path = tmp_path / ("-" if case.mode == "stdin" else "probe.envfile")

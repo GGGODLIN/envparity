@@ -5,7 +5,7 @@
 .venv/bin/python -m envparity path/to/file
 ```
 
-Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. Use stable Node.js releases.
+Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. Use stable Node.js releases. If Node.js is missing or unsupported, tests that require it are skipped with a reason.
 
 ## Precision
 

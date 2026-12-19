@@ -2,7 +2,7 @@ import shutil
 import subprocess
 from importlib.metadata import PackageNotFoundError, version
 
-from test_reader_probe import executable_version
+from test_reader_probe import NODE_REQUIREMENT, executable_version, node_supports_parse_env
 
 
 def pytest_terminal_summary(terminalreporter):
@@ -20,6 +20,9 @@ def pytest_terminal_summary(terminalreporter):
                 release = executable_version([executable, *args])
             except (OSError, subprocess.SubprocessError, UnicodeError):
                 release = "無法取得版本"
+            else:
+                if name == "node" and not node_supports_parse_env(release):
+                    release = f"{release or '<empty version>'} (unsupported: {NODE_REQUIREMENT})"
         terminalreporter.write_line(f"{name}: {release}")
 
     try:

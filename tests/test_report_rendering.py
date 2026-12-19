@@ -5,18 +5,23 @@ import sys
 import pytest
 
 from test_reader_failure import node_script
-from test_reader_probe import ROOT, executable_version, require_executable, require_python_dotenv
+from test_reader_probe import ROOT, executable_version, require_executable, require_node_parse_env, require_python_dotenv
 
 
 @pytest.fixture
-def versions():
+def bash_dotenv_versions():
     bash = require_executable("bash")
-    node = require_executable("node")
     return (
         executable_version([bash, "--noprofile", "--norc", "-c", 'printf "%s" "$BASH_VERSION"']),
-        executable_version([node, "-p", "process.versions.node"]),
         require_python_dotenv(),
     )
+
+
+@pytest.fixture
+def versions(bash_dotenv_versions):
+    bash, dotenv = bash_dotenv_versions
+    node = require_node_parse_env()
+    return bash, executable_version([node, "-p", "process.versions.node"]), dotenv
 
 
 def run_report(tmp_path, source, *, bin_dir=None):
@@ -120,7 +125,14 @@ def test_key_and_diagnostic_escape_file_text(tmp_path, versions, character, key_
     ))
 
 
-def test_missing_empty_and_reader_failure_have_distinct_statuses(tmp_path, versions):
+def test_missing_node_key_is_reported_as_missing(tmp_path, versions):
+    absent = run_report(tmp_path, b"__proto__=\n")
+    assert_report(absent, versions, outside_row("__proto__", 1, "NODE_SPECIAL_NAME", "(missing)", "''"))
+
+
+def test_empty_and_reader_failure_have_distinct_statuses(tmp_path, bash_dotenv_versions):
+    bash, dotenv = bash_dotenv_versions
+    stub_versions = (bash, "20.12.0", dotenv)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "bash").symlink_to(require_executable("bash"))
@@ -128,22 +140,18 @@ def test_missing_empty_and_reader_failure_have_distinct_statuses(tmp_path, versi
     failed = "失敗 (結束碼 7)"
     node_script(bin_dir, code=7)
     result = run_report(tmp_path, source, bin_dir=bin_dir)
-    assert_report(result, versions, "INCOMPLETE\n" + outside_row(
+    assert_report(result, stub_versions, "INCOMPLETE\n" + outside_row(
         "__proto__", 1, "NODE_SPECIAL_NAME", failed, "''",
     ), exit_code=4, node_status=failed)
 
-    absent = run_report(tmp_path, source)
-    expected_missing = outside_row("__proto__", 1, "NODE_SPECIAL_NAME", "(missing)", "''")
-    assert_report(absent, versions, expected_missing)
-
     node_script(bin_dir, output='["20.12.0", {"__proto__":""}]')
     present = run_report(tmp_path, source, bin_dir=bin_dir)
-    stub_versions = (versions[0], "20.12.0", versions[2])
     assert_report(present, stub_versions, outside_row("__proto__", 1, "NODE_SPECIAL_NAME", "''", "''"))
+    expected_missing = outside_row("__proto__", 1, "NODE_SPECIAL_NAME", "(missing)", "''")
     with pytest.raises(AssertionError):
         assert_report(present, stub_versions, expected_missing)
     with pytest.raises(AssertionError):
-        assert_report(result, versions, "INCOMPLETE\n" + expected_missing, exit_code=4, node_status=failed)
+        assert_report(result, stub_versions, "INCOMPLETE\n" + expected_missing, exit_code=4, node_status=failed)
 
 
 @pytest.mark.parametrize(
@@ -153,7 +161,9 @@ def test_missing_empty_and_reader_failure_have_distinct_statuses(tmp_path, versi
         pytest.param("v20.11.1", "未執行：版本不符 (v20.11.1)", id="old"),
     ],
 )
-def test_node_header_identifies_why_the_reader_did_not_run(tmp_path, versions, release, reason):
+def test_node_header_identifies_why_the_reader_did_not_run(tmp_path, bash_dotenv_versions, release, reason):
+    bash, dotenv = bash_dotenv_versions
+    versions = (bash, None, dotenv)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "bash").symlink_to(require_executable("bash"))
