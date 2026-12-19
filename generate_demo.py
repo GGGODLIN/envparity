@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
@@ -16,11 +17,6 @@ from envparity import escape_text
 
 ROOT = Path(__file__).resolve().parent
 DEMO = ROOT / "demo"
-SAMPLES = (
-    ("portable.envfile", "Portable assignments"),
-    ("reader-divergence.envfile", "Readers return different values"),
-    ("hostile.envfile", "Hostile lines excluded from Bash"),
-)
 READERS = (
     ("bash", "Bash", "bash"),
     ("node", "Node.js", "node (util.parseEnv)"),
@@ -42,6 +38,47 @@ class ReplayError(ValueError):
     pass
 
 
+@dataclass(frozen=True)
+class Sample:
+    name: str
+    description: str
+    exit_code: int
+    evidence: str
+    has_evidence: Callable[[list[str]], bool]
+
+
+def has_portable_key(lines: list[str]) -> bool:
+    return any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]* PORTABLE .*", line) for line in lines)
+
+
+def has_reader_difference(lines: list[str]) -> bool:
+    if any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]* READER_DISAGREES_ON_SUBSET", line) for line in lines):
+        return True
+
+    # Adjacent reader rows report the same key. Values are quoted, while missing values use bare labels.
+    node_prefix = "  node: "
+    dotenv_prefix = "  python-dotenv: "
+    for node_row, dotenv_row in zip(lines, lines[1:]):
+        if node_row.startswith(node_prefix) and dotenv_row.startswith(dotenv_prefix):
+            node = node_row[len(node_prefix):]
+            dotenv = dotenv_row[len(dotenv_prefix):]
+            if node.startswith(("'", '"')) and dotenv.startswith(("'", '"')) and node != dotenv:
+                return True
+    return False
+
+
+def has_bash_exclusion(lines: list[str]) -> bool:
+    return any(line.startswith("  bash: 未執行：子集外（") for line in lines)
+
+
+SAMPLES = (
+    Sample("portable.envfile", "Portable assignments", 0, "a PORTABLE key", has_portable_key),
+    Sample("reader-divergence.envfile", "Readers return different values", 1,
+           "a reader value difference", has_reader_difference),
+    Sample("hostile.envfile", "Hostile lines excluded from Bash", 1, "a Bash exclusion", has_bash_exclusion),
+)
+
+
 def current_commit() -> str:
     commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
     dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT)
@@ -59,7 +96,8 @@ def record_samples() -> tuple[list[Recording], dict[str, str]]:
     if "TMPDIR" in os.environ:
         env["TMPDIR"] = os.environ["TMPDIR"]
 
-    for name, description in SAMPLES:
+    for sample in SAMPLES:
+        name = sample.name
         content = (DEMO / "examples" / name).read_bytes()
         with TemporaryDirectory(prefix="envparity-replay-") as workdir:
             (Path(workdir) / name).write_bytes(content)
@@ -68,10 +106,12 @@ def record_samples() -> tuple[list[Recording], dict[str, str]]:
             )
         stdout = result.stdout.decode("utf-8")
         stderr = result.stderr.decode("utf-8")
-        headers = stdout.split("\n", len(READERS))[:len(READERS)]
+        lines = stdout.split("\n")
+        headers = lines[:len(READERS)]
+        claim = f'{name}: "{sample.description}" requires exit code {sample.exit_code} with {sample.evidence}'
         if result.returncode not in (0, 1):
             detail = "\n".join([*headers, stderr]).strip()
-            raise ReplayError(f"{name}: envparity exited with code {result.returncode}\n{detail}".rstrip())
+            raise ReplayError(f"{claim}\nenvparity exited with code {result.returncode}\n{detail}".rstrip())
 
         for (reader, _, cli_label), header in zip(READERS, headers, strict=True):
             prefix = f"{cli_label}: 已執行 ("
@@ -81,10 +121,15 @@ def record_samples() -> tuple[list[Recording], dict[str, str]]:
             if version != versions.setdefault(reader, version):
                 raise ReplayError(f"{name}: {cli_label} version changed during recording")
 
+        found = sample.has_evidence(lines[len(READERS):])
+        if result.returncode != sample.exit_code or not found:
+            relation = "with" if found else "without"
+            raise ReplayError(f"{claim} (observed exit code {result.returncode} {relation} {sample.evidence})")
+
         source = content.decode("utf-8")
         # Keep LF as a line break and use the CLI's notation for other invisible characters.
         visible_source = "\n".join(escape_text(line) for line in source.split("\n"))
-        recordings.append(Recording(name, description, visible_source, stdout, stderr, result.returncode))
+        recordings.append(Recording(name, sample.description, visible_source, stdout, stderr, result.returncode))
     return recordings, versions
 
 

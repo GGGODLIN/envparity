@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -188,6 +189,68 @@ def test_incomplete_replay_preserves_existing_page(tmp_path, mode, reason):
     assert f"node (util.parseEnv): {reason}" in result.stderr
     assert output.read_bytes() == previous
     print(f"{mode}: exit={result.returncode}\n{result.stderr}", end="")
+
+
+@pytest.fixture
+def copied_generator(tmp_path, replay):
+    previous, _ = read_replay(replay)
+    root = tmp_path / "checkout"
+    examples = root / "demo" / "examples"
+    shutil.copytree(EXAMPLES, examples)
+    for path in (GENERATOR, ROOT / "envparity.py"):
+        shutil.copyfile(path, root / path.name)
+    output = tmp_path / "replay.html"
+    output.write_bytes(previous)
+    git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
+    # Reuse the source commit metadata while keeping example changes in the copy.
+    env = {
+        **os.environ, "TMPDIR": str(tmp_path), "GIT_DIR": git_dir,
+        "GIT_WORK_TREE": str(root), "GIT_OPTIONAL_LOCKS": "0",
+    }
+
+    def generate(name, content):
+        (examples / name).write_bytes(content)
+        result = subprocess.run(
+            [sys.executable, str(root / GENERATOR.name), "--output", str(output)],
+            cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=30,
+        )
+        return result, output.read_bytes(), previous
+
+    return generate
+
+
+@pytest.mark.parametrize(
+    "name,content,claim,observed", [
+        pytest.param("portable.envfile", b"GREETING=hello world\n", "Portable assignments",
+                     "observed exit code 1 without a PORTABLE key", id="portable-outside-subset"),
+        pytest.param("portable.envfile", b"# comment only\n", "Portable assignments",
+                     "observed exit code 0 without a PORTABLE key", id="portable-no-assignment"),
+        pytest.param("reader-divergence.envfile", b'GREETING="READER_DISAGREES_ON_SUBSET"\n',
+                     "Readers return different values", "observed exit code 1 without a reader value difference",
+                     id="divergence-identical-values"),
+        pytest.param("hostile.envfile", b"GREETING=hello\n", "Hostile lines excluded from Bash",
+                     "observed exit code 0 without a Bash exclusion", id="hostile-no-exclusion"),
+    ],
+)
+def test_replay_rejects_mislabeled_examples(copied_generator, name, content, claim, observed):
+    result, output, previous = copied_generator(name, content)
+
+    assert result.returncode != 0, result.stderr or result.stdout
+    assert name in result.stderr
+    assert claim in result.stderr
+    assert observed in result.stderr
+    assert output == previous
+    print(f"{name}: exit={result.returncode}\n{result.stderr}", end="")
+
+
+def test_replay_accepts_a_disagreement_on_the_subset(copied_generator):
+    name = "reader-divergence.envfile"
+    result, output, _ = copied_generator(name, b'A="first\nB=1\nlast"\nC=2\n')
+
+    assert result.returncode == 0, result.stderr or result.stdout
+    page = ReplayPage(output)
+    assert page.text[f"exit-{name}"] == "1"
+    assert "\nB READER_DISAGREES_ON_SUBSET\n" in page.text[f"stdout-{name}"]
 
 
 def test_readme_links_replay_and_documents_regeneration():
