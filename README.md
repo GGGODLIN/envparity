@@ -93,7 +93,7 @@ The calibration tested each visible non-space ASCII character at the start, midd
 
 ## AI tools
 
-A human chose the contest lane (Precision), the time budget, and the recorded replay page. Claude Code agents running in an unattended auto mode did the rest: they picked the project idea and narrowed its scope after an ideation round across several models, drafted the specification, split it into tickets, implemented the tool and tests, and reviewed the changes. Independent agents ran blind checks against the specification, and GPT and Gemini models voted blind on the implementation choices the specification left open. The human has not yet confirmed the choice of project idea.
+A human chose the contest lane (Precision), the time budget, and the recorded replay page. Claude Code agents running in an unattended auto mode did the rest: they picked the project idea and narrowed its scope after an ideation round across several models, drafted the specification, split it into tickets, implemented the tool and tests, and reviewed the changes. Independent agents ran blind checks against the specification, and GPT and Gemini models voted blind on the implementation choices the specification left open. After the implementation was finished, the human confirmed the project idea.
 
 ## Demo
 
