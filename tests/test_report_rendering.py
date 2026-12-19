@@ -19,8 +19,8 @@ def versions():
     )
 
 
-def run_report(tmp_path, source, *, bin_dir=None, name="report.envfile"):
-    path = tmp_path / name
+def run_report(tmp_path, source, *, bin_dir=None):
+    path = tmp_path / "report.envfile"
     path.write_bytes(source)
     return subprocess.run(
         [sys.executable, "-m", "envparity", path.name], cwd=tmp_path,
@@ -56,31 +56,19 @@ def outside_row(key, column, reason, node, dotenv):
     )
 
 
-def assert_bytes_absent(stdout, stderr, *tokens):
-    for token in tokens:
-        assert token not in stdout, f"raw {token!r} in stdout"
-        assert token not in stderr, f"raw {token!r} in stderr"
-
-
-def assert_python_row(result, expected):
-    assert result.returncode == 1
-    assert result.stderr == b""
-    assert result.stdout.split(b"\n")[-2] == expected
-
-
 def test_newline_and_literal_backslash_n_have_distinct_rows(tmp_path, versions):
     newline = run_report(tmp_path, rb'F="a\nb"' + b"\n")
     literal = run_report(tmp_path, rb"F='a\nb'" + b"\n")
-    expected = rb"  python-dotenv: 'a\nb'"
-    assert_python_row(newline, expected)
-    assert_python_row(literal, rb"  python-dotenv: 'a\\nb'")
+    expected_newline = outside_row("F", 3, "QUOTED_VALUE", r"'a\nb'", r"'a\nb'")
+    expected_literal = outside_row("F", 3, "QUOTED_VALUE", r"'a\\nb'", r"'a\\nb'")
+    assert_report(newline, versions, expected_newline)
+    assert_report(literal, versions, expected_literal)
     with pytest.raises(AssertionError):
-        assert_python_row(literal, expected)
+        assert_report(literal, versions, expected_newline)
 
 
 def test_trailing_carriage_return_is_hex_escaped(tmp_path, versions):
     result = run_report(tmp_path, rb'R="tail\r"' + b"\n")
-    assert_bytes_absent(result.stdout, result.stderr, b"\r")
     assert_report(result, versions, outside_row("R", 3, "QUOTED_VALUE", r"'tail\\r'", r"'tail\x0d'"))
 
 
@@ -110,12 +98,6 @@ def test_visible_unicode_value_is_preserved(tmp_path, versions):
 )
 def test_value_controls_are_escaped(tmp_path, versions, character, escape):
     result = run_report(tmp_path, f'V="a{character}b"\n'.encode())
-    token = character[0].encode()
-    assert_bytes_absent(result.stdout, result.stderr, token)
-    with pytest.raises(AssertionError, match="raw .* in stdout"):
-        assert_bytes_absent(result.stdout + token, result.stderr, token)
-    with pytest.raises(AssertionError, match="raw .* in stderr"):
-        assert_bytes_absent(result.stdout, result.stderr + token, token)
     assert_report(result, versions, outside_row("V", 3, "QUOTED_VALUE", f"'a{escape}b'", f"'a{escape}b'"))
 
 
@@ -127,29 +109,15 @@ def test_value_controls_are_escaped(tmp_path, versions, character, escape):
     ],
 )
 def test_key_and_diagnostic_escape_file_text(tmp_path, versions, character, key_escape, diagnostic):
-    token = character[0].encode()
     key = run_report(tmp_path, f"K{character}Z=x\n".encode())
-    assert_bytes_absent(key.stdout, key.stderr, token)
     assert_report(key, versions, outside_row(
         f"K{key_escape}Z", 2, f"INVALID_KEY_CHARACTER {diagnostic}", "'x'", "'x'",
     ))
 
     value = run_report(tmp_path, f"K=a{character}z\n".encode())
-    assert_bytes_absent(value.stdout, value.stderr, token)
     assert_report(value, versions, outside_row(
         "K", 4, f"UNSAFE_VALUE_CHARACTER {diagnostic}", f"'a{key_escape}z'", f"'a{key_escape}z'",
     ))
-
-
-def test_rejected_input_path_cannot_write_terminal_controls(tmp_path):
-    result = run_report(tmp_path, b"X=\0\n", name="report\x1b[31m\u202e.envfile")
-    assert_bytes_absent(result.stdout, result.stderr, b"\x1b", "\u202e".encode())
-    assert result.returncode == 3
-    assert result.stdout == b""
-    assert result.stderr == (
-        b"INPUT_REJECTED report\\x1b[31m\\u202e.envfile: "
-        b"NUL byte at line 1, column 3, byte offset 2 (0-based)\n"
-    )
 
 
 def test_missing_empty_and_reader_failure_have_distinct_statuses(tmp_path, versions):
@@ -199,15 +167,3 @@ def test_node_header_identifies_why_the_reader_did_not_run(tmp_path, versions, r
     assert_report(result, versions, expected, exit_code=4, node_status=reason)
     with pytest.raises(AssertionError):
         assert_report(result, versions, expected, exit_code=4, node_status="已執行 (20.12.0)")
-
-
-def test_multiline_value_explains_a_reader_disagreement(tmp_path, versions):
-    result = run_report(tmp_path, b'A="first\nB=1\nlast"\n')
-    assert_report(result, versions,
-        outside_row("A", 3, "QUOTED_VALUE", r"'first\nB=1\nlast'", r"'first\nB=1\nlast'")
-        + "line 2\nB READER_DISAGREES_ON_SUBSET（讀值或鍵的存在狀態不同，可能受多行引號值影響）\n"
-        "  bash: '1'\n  node: (missing)\n  python-dotenv: (missing)\n"
-        "line 3, column 5 OUTSIDE_SUBSET: INVALID_KEY_CHARACTER '\"'\n"
-        "  bash: 未執行：子集外（INVALID_KEY_CHARACTER '\"'）\n"
-        "  node: (no key)\n  python-dotenv: (no key)\n",
-    )

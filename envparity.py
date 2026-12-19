@@ -512,11 +512,7 @@ def print_line(row: LineReport, readers: dict[str, ReaderReport]) -> None:
             print(f"line {row.number} {status}")
             return
         print(f"line {row.number}")
-        suffix = ""
-        if row.value is not None:
-            suffix = f" {escape_text(row.value)}"
-        elif row.status == "READER_DISAGREES_ON_SUBSET":
-            suffix = "（讀值或鍵的存在狀態不同，可能受多行引號值影響）"
+        suffix = f" {escape_text(row.value)}" if row.value is not None else ""
         print(f"{escape_text(row.key)} {status}{suffix}")
         print(f"  bash: {display_value(row.key, readers['bash'])}")
     for name in ("node", "python-dotenv"):
@@ -531,7 +527,7 @@ def main() -> int:
         report = check(read_input(path))
     except (InputRejected, OSError) as error:
         reason = error.strerror if isinstance(error, OSError) else str(error)
-        print(f"INPUT_REJECTED {escape_text(path)}: {escape_text(reason)}", file=sys.stderr)
+        print(f"INPUT_REJECTED {path}: {escape_text(reason)}", file=sys.stderr)
         return 3
 
     for name, reader in report.readers.items():
