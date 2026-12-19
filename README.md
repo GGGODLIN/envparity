@@ -1,0 +1,97 @@
+# envparity
+
+```sh
+./test.sh
+.venv/bin/python -m envparity path/to/file
+```
+
+Run both commands from the repository root. `./test.sh` creates `.venv`, installs the pinned dependencies from [requirements.txt](/requirements.txt), and runs the test suite. Use Python 3.11 or newer, Bash, and Node.js 20.12+ on the 20.x line, 21.7+ on the 21.x line, or 22+. Use stable Node.js releases.
+
+## Precision
+
+envparity is a dotenv checker for the Precision lane of the Code Olympics Winter Championship 2026. Bash, Node.js, and python-dotenv can read different values from the same file without reporting an error. In this project's calibration, the value `a#b` in `K=a#b` was `a#b` in Bash and python-dotenv, while Node's `util.parseEnv` returned `a`. The CLI flags this line as `OUTSIDE_SUBSET`, shows both parser values, and keeps the line out of Bash. [Calibration receipt](/safe-characters.json)
+
+## Portable subset
+
+Input is UTF-8. The portable subset accepts blank lines, comments beginning with `#` in column 1, and plain `KEY=VALUE` assignments on LF lines. The final line can omit its LF. Keys match `[A-Za-z_][A-Za-z0-9_]*`. Assignments have no whitespace around `=`. Every assignment to a repeated key is outside the subset. Bash special names and Node's `__proto__` are excluded.
+
+A value is empty or unquoted and composed only of these literal characters.
+
+```text
+!%*+,-./0123456789:=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{}
+```
+
+The calibration tested each visible non-space ASCII character at the start, middle, and end of a value. A character qualified when all three readers returned the literal value in all three positions. The receipt records the observed values and versions for Bash 3.2.57, Node 24.22.1, and python-dotenv 1.2.2. [Calibration receipt](/safe-characters.json)
+
+## Reader design
+
+- Bash sources a temporary file containing only accepted plain assignments. It runs in a private temporary directory with profiles disabled and a disabled search path.
+- Node uses `util.parseEnv` on the original file content. The file reaches Node as data after startup, so an assignment such as `NODE_OPTIONS=...` stays data. The CLI does not use `--env-file`.
+- python-dotenv also parses the original content. All three reader processes start with fresh environments. Bash receives a controlled `PATH` that points to a nonexistent directory.
+- The report shows each reader's version or the reason for failure. A missing, unsupported, timed-out, or broken reader makes the comparison `INCOMPLETE`. A line that fits the grammar needs all three reader results before it can be marked `PORTABLE`.
+- Inputs over 1 MiB or 10,000 lines and files containing invalid UTF-8, NUL, or an isolated CR are rejected before comparison. For input-byte errors the diagnostic includes the line, column, and byte offset.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | All readers succeeded and every line is within the subset and agrees. An empty file qualifies after all three readers succeed. |
+| `1` | Comparison finished with at least one `OUTSIDE_SUBSET` or `READER_DISAGREES_ON_SUBSET` line. |
+| `2` | Command usage error. |
+| `3` | `INPUT_REJECTED` for an unreadable path or invalid file. |
+| `4` | `INCOMPLETE` because at least one reader was unavailable, unsupported, timed out, or failed. This code takes precedence over `1`. |
+| `130`, `143` | Interrupted by `SIGINT` or `SIGTERM`, respectively. |
+
+## How the tests check it
+
+- The named case table records synthetic input bytes, expected CLI verdicts and exit codes, and an explanation. The README check rejects an empty case list, unknown names, and duplicate names. Its controls empty a list and insert unknown or repeated names into copies of the README text. [Case table](/tests/named_cases.py) · [CLI and README tests](/tests/test_named_cases.py)
+- P1 uses Hypothesis to generate 50 files of up to 50 lines and checks reported portable values byte-for-byte against the three real readers. It checks that the run actually found portable keys. A test-only alphabet that admits `#` shrinks to `K=#`, which Node reads as empty. [Portability tests](/tests/test_portability.py)
+- P3 enumerates hostile forms in key and value positions, checking the Bash verdict, the data readers, and the absence of a harmless marker file. A separate test feeds a marker-writing line directly to Bash and observes the marker. The normal CLI excludes that line. [Hostile-input tests](/tests/test_hostile_content.py)
+- P4 enumerates all 125 combinations of two successful values, absence, timeout, and failure across three test readers. A separate CLI test removes Node from `PATH`. The calibration treats a timeout as success and the expected exit-code check catches it. [Reader-failure tests](/tests/test_reader_failure.py)
+
+## Handled cases
+
+- **Empty file** reports zero keys after all three readers succeed.
+- **Newline only** is a portable blank line.
+- **Comment only** is a portable comment without a key.
+- **UTF-8 BOM** is diagnosed at the first key character.
+- **CRLF** marks the line outside the portable subset.
+- **Isolated CR** rejects the file and identifies the byte.
+- **NUL byte** rejects the file and identifies the byte.
+- **Invalid UTF-8** rejects the file at the first invalid sequence.
+- **Over 1 MiB** rejects the file and gives its size and the limit.
+- **Over 10,000 lines** rejects the file and identifies the first excess line.
+- **Missing path** reports a file-open error.
+- **Directory path** reports a file-open error.
+- **Line without equals** reports the missing assignment separator.
+- **Empty key** reports a missing key before `=`.
+- **Hyphenated key** identifies the invalid key character.
+- **Whitespace around equals** distinguishes whitespace before and after `=`.
+- **Duplicate key** marks both assignments outside the subset.
+- **Inline hash without whitespace** reports the differing parser values.
+- **Dollar sign in value** marks the value outside the subset.
+- **Leading tilde** marks the value outside the subset before Bash can expand it.
+
+## Unhandled cases and known limitations
+
+- **Export prefix** is outside the subset. The tool gives no portability verdict for it.
+- **Double-quoted backslash-n** is outside the subset. All double-quoted values receive the same subset exclusion.
+- **Single-quoted value** is outside the subset. All single-quoted values receive the same subset exclusion.
+- **Multiline quoted value** can cause a plain assignment on the next line to be labeled `READER_DISAGREES_ON_SUBSET`. Node and python-dotenv read that line as part of the preceding quoted value, while Bash receives only the lines that qualify as plain assignments.
+- **Non-ASCII value** is outside the subset. The tool decodes valid UTF-8 but gives no portability verdict for these values.
+- **Rewrite suggestions** are outside scope. The CLI diagnoses the file and leaves it untouched.
+- **Extra reader keys** are ignored when they have no corresponding key in the source report. The case table verifies this with a test reader.
+- **Bash 5.x runtime** is unverified locally. The project checked its manual for special names and ran the local calibration with Bash 3.2.57.
+- **Other encodings** are unsupported. Input decoding uses UTF-8 only.
+- **Non-LF line endings** are outside the portable subset. CRLF is diagnosed per line and isolated CR rejects the file.
+- **Standard input** is unsupported. The argument `-` is treated as a file path.
+- **Windows** is outside the supported platform scope.
+- **Variable interpolation** is outside the portable comparison. The data readers can still show their own parsed values for an excluded line.
+
+## AI tools
+
+Claude Code agents drafted the specification, split the work into tickets, implemented the tool and tests, and reviewed the changes. Independent agents also ran blind checks. A human chose the project scope and time budget.
+
+## Demo
+
+TBD
